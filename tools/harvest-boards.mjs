@@ -13,8 +13,10 @@
 import { readFileSync, copyFileSync } from 'node:fs';
 import { loadRuntime, readJson, atomicJson } from '../lib/runtime.mjs';
 import { fetchBoard } from '../lib/board-discovery.mjs';
-import { usRemote } from '../lib/daily-discovery.mjs';
-import { checkLocation, checkTitle, householdNameMatch } from '../lib/role-filter.mjs';
+import { verifyBoardHints } from '../lib/board-identity.mjs';
+import { employerDomains } from '../lib/company-identity.mjs';
+import { postingLocation } from '../lib/daily-discovery.mjs';
+import { checkTitle, householdNameMatch } from '../lib/role-filter.mjs';
 
 const ATS = [
   {
@@ -35,7 +37,13 @@ export function boardFromUrl(url) {
   for (const { platform, pattern } of ATS) {
     const match = String(url ?? '').match(pattern);
     if (!match) continue;
-    const slug = decodeURIComponent(match[1]);
+    let slug;
+    try {
+      slug = decodeURIComponent(match[1]);
+    } catch {
+      return null;
+    }
+    if (!/^[a-z0-9][a-z0-9_. -]{0,119}$/i.test(slug) || slug.includes('..')) return null;
     // Ashby board names keep their case; the others are lowercase identifiers.
     return { platform, slug: platform === 'ashby' ? slug : slug.toLowerCase() };
   }
@@ -56,63 +64,99 @@ export function sweepLeads(report) {
   return leads;
 }
 
-if (process.argv[1]?.endsWith('harvest-boards.mjs')) {
-  const [sweepPath] = process.argv.slice(2).filter((a) => !a.startsWith('--'));
-  const apply = process.argv.includes('--apply');
-  if (!sweepPath) throw Error('Usage: node tools/harvest-boards.mjs <sweep.json> [--apply]');
-  const { config } = loadRuntime();
-  const registry = readJson(config.paths.boards);
-  const known = new Set(
-    registry.boards.map((b) => `${b.platform}:${String(b.slug).toLowerCase()}`),
-  );
+function boardKey(board) {
+  let slug;
+  try {
+    slug = decodeURIComponent(board.slug);
+  } catch {
+    return null;
+  }
+  return board.platform + ':' + (board.platform === 'ashby' ? slug : slug.toLowerCase());
+}
+
+export async function harvestBoards(
+  report,
+  registry,
+  config,
+  { fetcher = fetch, now = new Date() } = {},
+) {
+  const known = new Map(registry.boards.map((b) => [boardKey(b), b]));
   const found = new Map();
-  for (const lead of sweepLeads(JSON.parse(readFileSync(sweepPath, 'utf8')))) {
+  for (const lead of sweepLeads(report)) {
     const board = boardFromUrl(lead.employerUrl) ?? boardFromUrl(lead.jobUrl);
-    const id = `${board?.platform}:${String(board?.slug).toLowerCase()}`;
-    if (!board || known.has(id)) continue;
-    if (householdNameMatch(lead.company ?? '', config)) continue;
-    found.set(id, { ...board, company: lead.company ?? board.slug });
+    if (!board) continue;
+    const key = boardKey(board),
+      existing = known.get(key);
+    if (existing?.disabled || employerDomains({ boards: existing ? [existing] : [] }).size)
+      continue;
+    const company = existing?.company || lead.company || board.slug;
+    if (householdNameMatch(company, config)) continue;
+    const item = found.get(key) ?? { board: existing ?? { ...board, company }, hints: new Set() };
+    for (const url of [existing?.identitySourceUrl, lead.companyUrlDirect, lead.companyUrl])
+      if (url) item.hints.add(url);
+    found.set(key, item);
   }
   const added = [],
+    updated = [],
+    pending = [],
     rejected = [];
-  for (const board of found.values()) {
+  for (const { board, hints } of found.values()) {
     try {
-      const jobs = await fetchBoard(board);
+      const jobs = await fetchBoard(board, fetcher);
       const matching = jobs.filter(
         (job) =>
           checkTitle(job.title, config).ok &&
-          (usRemote(job) ||
-            config.cities.some(
-              (c) =>
-                c.id !== 'us-remote' &&
-                job.locations.some((l) => checkLocation({ location: l }, c).ok),
-            )),
+          config.cities.some((city) => postingLocation(job, city)),
       );
-      if (!matching.length)
-        rejected.push({ ...board, reason: `no matching roles of ${jobs.length}` });
-      else
-        added.push({
-          ...board,
-          company: jobs[0]?.company || board.company,
-          matching: matching.length,
-        });
+      if (!matching.length) {
+        rejected.push({ ...board, reason: 'no matching roles' });
+        continue;
+      }
+      try {
+        const verified = await verifyBoardHints(
+          board,
+          [...matching.map((j) => j.sourceUrl), ...hints],
+          { fetcher, now },
+        );
+        if (known.has(boardKey(board))) updated.push(verified);
+        else
+          added.push({
+            ...verified,
+            matching: matching.length,
+            disabled: false,
+            source: 'jobspy-harvest ' + now.toISOString().slice(0, 10),
+          });
+      } catch (error) {
+        pending.push({ ...board, reason: error.message });
+      }
     } catch (error) {
       rejected.push({ ...board, reason: error.message });
     }
   }
-  console.log(JSON.stringify({ leadsWithNewBoards: found.size, added, rejected }, null, 1));
-  if (apply && added.length) {
-    copyFileSync(config.paths.boards, config.paths.boards + `.before-harvest-${Date.now()}.json`);
-    registry.boards.push(
-      ...added.map(({ platform, slug, company }) => ({
-        platform,
-        slug,
-        company,
-        disabled: false,
-        source: 'jobspy-harvest ' + new Date().toISOString().slice(0, 10),
-      })),
+  const leadsWithNewBoards = [...found.keys()].filter((key) => !known.has(key)).length;
+  return { leadsWithNewBoards, added, updated, pending, rejected };
+}
+
+if (process.argv[1]?.endsWith('harvest-boards.mjs')) {
+  const [sweepPath] = process.argv.slice(2).filter((a) => !a.startsWith('--'));
+  if (!sweepPath) throw Error('Usage: node tools/harvest-boards.mjs <sweep.json> [--apply]');
+  const { config } = loadRuntime();
+  const registry = readJson(config.paths.boards);
+  const result = await harvestBoards(JSON.parse(readFileSync(sweepPath, 'utf8')), registry, config);
+  console.log(JSON.stringify(result, null, 2));
+  if (process.argv.includes('--apply') && (result.added.length || result.updated.length)) {
+    const updates = new Map(result.updated.map((b) => [boardKey(b), b]));
+    copyFileSync(
+      config.paths.boards,
+      config.paths.boards + '.before-harvest-' + Date.now() + '.json',
     );
+    registry.boards = [
+      ...registry.boards.map((b) => updates.get(boardKey(b)) ?? b),
+      ...result.added.map(({ matching, ...board }) => board),
+    ];
     atomicJson(config.paths.boards, registry);
-    console.log(`Added ${added.length} boards to ${config.paths.boards}`);
+    console.log(
+      `Added ${result.added.length} boards and verified ${result.updated.length} existing boards`,
+    );
   }
 }
