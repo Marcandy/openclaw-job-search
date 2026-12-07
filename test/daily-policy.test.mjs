@@ -201,7 +201,7 @@ test('routine mapping uses confirmed facts, leaves optional demographics blank a
   );
   assert.match(plan.facts.fields[plan.answers.essay].value, /React and Python/);
 });
-test('US remote requires actual remote metadata and US eligibility; Hybrid primary location alone is insufficient', () => {
+test('US remote requires US eligibility and an explicit hybrid policy overrides secondary locations', () => {
   assert.equal(
     usRemote({
       locations: ['San Francisco', 'New York'],
@@ -238,7 +238,7 @@ test('US remote requires actual remote metadata and US eligibility; Hybrid prima
         ],
       },
     }),
-    true,
+    false,
   );
 });
 test('US work authorization is never reused for Canada, including sponsorship questions', () => {

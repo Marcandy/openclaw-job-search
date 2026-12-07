@@ -162,6 +162,7 @@ def discover(city: dict, terms: list[str], hours_old: int, results_per_term: int
                 "aggregatorUrl": url,
                 "employerUrl": clean(row.get("job_url_direct")),
                 "companyUrl": clean(row.get("company_url")),
+                "companyUrlDirect": clean(row.get("company_url_direct")),
                 "datePosted": clean(row.get("date_posted")),
                 "salaryMin": row.get("min_amount") if row.get("min_amount") == row.get("min_amount") else None,
                 "salaryMax": row.get("max_amount") if row.get("max_amount") == row.get("max_amount") else None,
