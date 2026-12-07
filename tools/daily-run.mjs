@@ -18,6 +18,7 @@ import {
   canonicalizeUrl,
   buildBlockerIndex,
   householdNameMatch,
+  checkSource,
 } from '../lib/role-filter.mjs';
 import { routeResume } from '../lib/resume-routing.mjs';
 import {
@@ -29,12 +30,14 @@ import { answerQuestions } from '../lib/facts-and-blockers.mjs';
 import {
   verifyStandingPolicy,
   dailyUsage,
+  companyUsage,
   belowCompanyCap,
   beginDailySubmit,
   mapRoutineQuestions,
 } from '../lib/daily-policy.mjs';
 import {
   discoverDaily,
+  checkActivePosting,
   postingLocation,
   profileCurrent,
   rankResearchTargets,
@@ -440,9 +443,10 @@ try {
     }, 30000);
     timer.unref();
     const started = Date.now(),
-      registry = readJson(runtime.config.paths.boards);
+      registry = readJson(runtime.config.paths.boards),
+      facts = readJson(runtime.config.paths.facts);
     const discovered = await discoverDaily(store, runtime.config, registry, {
-      facts: readJson(runtime.config.paths.facts),
+      facts,
       reviewedRetryPolicy: policy,
       onProgress: (p) => {
         report.discovery = p;
@@ -482,8 +486,7 @@ try {
         else identityRejected.set(row.company, identity.reason);
       }
     }
-    const facts = readJson(runtime.config.paths.facts),
-      knownUrls = new Set(
+    const knownUrls = new Set(
         store
           .status()
           .applications.filter((a) => !approvedBlockedRetry(store, a, policy))
@@ -498,6 +501,16 @@ try {
     // Employers whose ATS refused an application this run (for example a limit on
     // how many roles one person may apply to); their other roles would be refused too.
     const refusedEmployers = new Set();
+    function poolExclusion(r, admitCompany) {
+      if (!policy.allowedCityIds.includes(r.cityId)) return 'outside_allowed_cities';
+      if (!reviewedScopeAllows(r, policy)) return 'outside_reviewed_batch_scope';
+      if (store.get(applicationId(r.url)) && !approvedBlockedRetry(store, r, policy))
+        return 'already_applied_or_held';
+      if (!admitCompany(r)) return 'company_daily_cap';
+      if (rememberedPreflightFailure(store, r, policy)) return 'unchanged_preflight_failure';
+      if (refusedEmployers.has(normalizeCompany(r.company))) return 'employer_refused_applications';
+      return null;
+    }
     async function candidates() {
       const admitCompany = belowCompanyCap(store, policy.timezone, companyCap);
       // The funnel records why each discovered role did not reach the pool, so
@@ -506,15 +519,8 @@ try {
       const skip = (reason) => (bump(excluded, reason), null);
       const pool = discovered.candidates
         .map((r) => {
-          if (!policy.allowedCityIds.includes(r.cityId)) return skip('outside_allowed_cities');
-          if (!reviewedScopeAllows(r, policy)) return skip('outside_reviewed_batch_scope');
-          if (store.get(applicationId(r.url)) && !approvedBlockedRetry(store, r, policy))
-            return skip('already_applied_or_held');
-          if (!admitCompany(r)) return skip('company_daily_cap');
-          if (rememberedPreflightFailure(store, r, policy))
-            return skip('unchanged_preflight_failure');
-          if (refusedEmployers.has(normalizeCompany(r.company)))
-            return skip('employer_refused_applications');
+          const reason = poolExclusion(r, admitCompany);
+          if (reason) return skip(reason);
           const entry = profiles.get(normalizeCompany(r.company));
           if (!entry)
             return skip(
@@ -583,18 +589,39 @@ try {
       );
       // Research the employers holding the most eligible roles first, in small
       // batches the model can finish instead of returning a partial list.
+      const researchNow = new Date();
+      const usage = companyUsage(store, policy.timezone, researchNow);
+      const slotsForCompany = (company) => companyCap - (usage.get(normalizeCompany(company)) ?? 0);
+      const admitCompany = (role) => slotsForCompany(role.company) > 0;
+      const ineligible = {};
+      const researchable = discovered.candidates.filter((r) => {
+        const name = normalizeCompany(r.company);
+        const source = checkSource(r, runtime.config, researchNow);
+        const reason =
+          poolExclusion(r, admitCompany) ??
+          (source.ok ? null : (source.ageReason ?? 'source')) ??
+          (householdNameMatch(r.company, runtime.config)
+            ? 'household_name'
+            : profiles.has(name)
+              ? 'already_profiled'
+              : !domains.has(name)
+                ? 'employer_identity_unverified'
+                : recent.has(name)
+                  ? 'research_retry_cooldown'
+                  : null);
+        if (reason) bump(ineligible, reason);
+        return !reason;
+      });
       const companies = rankResearchTargets(
-        discovered.candidates.filter(
-          (r) =>
-            policy.allowedCityIds.includes(r.cityId) &&
-            !householdNameMatch(r.company, runtime.config) &&
-            !store.get(applicationId(r.url)) &&
-            !profiles.has(normalizeCompany(r.company)) &&
-            domains.has(normalizeCompany(r.company)) &&
-            !recent.has(normalizeCompany(r.company)),
-        ),
+        researchable,
         runtime.config.autonomous?.researchBatchSize ?? 8,
+        slotsForCompany,
       );
+      report.researchFunnel = {
+        eligibleRoles: researchable.length,
+        selectedEmployers: companies.length,
+        excludedRoles: ineligible,
+      };
       for (const c of companies)
         store.db
           .prepare(
@@ -602,25 +629,7 @@ try {
           )
           .run(normalizeCompany(c.company), new Date().toISOString());
       if (!companies.length) {
-        // Every remaining employer is excluded, already profiled, or was
-        // researched within seven days; more research cannot add candidates.
-        const employers = {};
-        const open = discovered.candidates.filter(
-          (r) => policy.allowedCityIds.includes(r.cityId) && !store.get(applicationId(r.url)),
-        );
-        const byName = new Map(open.map((r) => [normalizeCompany(r.company), r.company]));
-        for (const [name, company] of byName)
-          bump(
-            employers,
-            householdNameMatch(company, runtime.config)
-              ? 'household_name'
-              : profiles.has(name)
-                ? 'already_profiled'
-                : !domains.has(name)
-                  ? 'employer_identity_unverified'
-                  : 'research_retry_cooldown',
-          );
-        report.researchSkipped = { reason: 'no_unresearched_employers', employers };
+        report.researchSkipped = { reason: 'no_unresearched_employers' };
         return false;
       }
       researchBatches++;
@@ -686,6 +695,8 @@ try {
       traceFailures: true,
       postingReader: async (destination) => {
         const posting = await readOfficialPosting(destination);
+        const source = checkActivePosting(posting, runtime.config);
+        if (!source.ok) throw Object.assign(Error(source.reason), { ageReason: source.ageReason });
         const city = runtime.config.cities.find((c) => c.id === destination.cityId);
         if (!city || !postingLocation(posting, city))
           throw Error('Official posting location changed');
@@ -871,6 +882,7 @@ try {
         } catch (e) {
           if (
             !id &&
+            !e.ageReason &&
             !/authorization|policy|resume|capacity|claim|code\/config changed/i.test(e.message)
           )
             rememberPreflightFailure(store, role, policy, e.message);
@@ -916,6 +928,7 @@ try {
             url: role.url,
             status: id ? store.get(id).state : 'skipped',
             reason: e.message,
+            ageReason: e.ageReason,
             blocked: e.blocked,
             modelAnswers,
             evidence: e.evidence,
