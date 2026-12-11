@@ -36,7 +36,7 @@ test('a reviewed batch allows only the selected underlying requisition', () => {
 test('new requirements cannot reuse the prior review before resume upload', () => {
   requireReviewedPosting(role, policy);
   requireReviewedPosting(
-    { ...role, description: 'Build React and Python   applications.' },
+    { ...role, title: 'Software  Engineer', description: 'Build React and Python   applications.' },
     policy,
   );
   assert.throws(

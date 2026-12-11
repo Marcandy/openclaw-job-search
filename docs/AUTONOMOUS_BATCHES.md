@@ -18,9 +18,11 @@ node tools/start-application-batch.mjs `
   --instruction-file C:\private\user-request.txt
 ```
 
-This is a real launcher, not a preview. Run it only after the user has authorized this campaign and the operator has reviewed the private inputs. All selected cities must already be authorized. The batch gets its own dated config and policy; the standing twelve/day policy and ordinary search settings are not changed. A bounded posting-age override also disables the unlimited verified-active older-posting exception. Existing title, company, compensation, eligibility, unknown-answer and duplicate filters remain in force. A completed target creates no zero-cap policy or scheduler job. Over-completed or malformed totals fail validation.
+This is a real launcher, not a preview. Run it only after the user has authorized this campaign and the operator has reviewed the private inputs. All selected cities must already be authorized. The batch gets its own dated config and policy; the standing twelve/day policy and ordinary search settings are not changed. A bounded posting-age override also disables the unlimited verified-active older-posting exception. The launcher keeps the title, compensation, eligibility, unknown-answer, and duplicate filters. It keeps the company-profile filter by default. A completed target creates no zero-cap policy or scheduler job. Over-completed or malformed totals fail validation.
 
 Only confirmed receipts count toward `--target-total`. An uncertain delivery still consumes global capacity and must not be automatically retried or relabeled successful. The dated batch grant expires at the campaign timezone's midnight. A shortfall, time limit or exhausted pool is not proof that the total was completed.
+
+Use `--skip-company-profile` when the user authorizes a batch without employer size and growth filters. It admits only official requisitions from an exact, independently verified tenant in the pinned board registry. Use `--skip-applicant-input` to leave email verification handoffs disabled for the batch. Both options are sealed to the dated batch.
 
 ## Private completed-receipt packet
 

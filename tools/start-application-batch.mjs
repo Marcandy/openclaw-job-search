@@ -32,6 +32,8 @@ const receiptsPath = option('--completed-receipts'),
 const maxPostingAgeDays = option('--max-posting-age-days'),
   maxPerCompany = option('--max-per-company');
 const cities = option('--cities');
+const skipCompanyProfile = args.includes('--skip-company-profile');
+const skipApplicantInput = args.includes('--skip-applicant-input');
 if (!cli || !instructionPath || (targetTotal != null && !receiptsPath))
   throw Error(
     'Use --count 1..50 OR --target-total 1..50 --completed-receipts <packet.json>, plus --cli and --instruction-file',
@@ -57,6 +59,7 @@ const batchConfig = applyBatchOverrides(runtime.config, {
   maxPostingAgeDays,
   maxPerCompany,
   cities: cities ? allowedCityIds : null,
+  skipCompanyProfile,
 });
 if (args.includes('--allow-verified-open-older'))
   batchConfig.sourceFilter.allowVerifiedActiveOlderPostings = true;
@@ -86,6 +89,7 @@ if (
   args.includes('--allow-verified-open-older') ||
   maxPostingAgeDays != null ||
   maxPerCompany != null ||
+  skipCompanyProfile ||
   cities
 ) {
   const configPath = join(directory, 'config.json');
@@ -113,6 +117,7 @@ const policy = {
   approvedBy: 'direct_user_instruction',
   instruction,
   allowedCityIds,
+  ...(skipApplicantInput ? { verificationCodeEntry: { enabled: false } } : {}),
   ...(answerContextPath ? { answerContextPath, answerContextHash } : {}),
   batch: {
     id,
@@ -125,6 +130,8 @@ const policy = {
     overrides: {
       maxPostingAgeDays: batchRuntime.config.sourceFilter.maxPostingAgeDays,
       maxPerCompany: batchRuntime.config.autonomous?.maxApplicationsPerCompanyPerDay ?? 2,
+      ...(skipCompanyProfile ? { skipCompanyProfile } : {}),
+      ...(skipApplicantInput ? { skipApplicantInput } : {}),
     },
     cities: allowedCityIds,
     instructionDigest: digest(instruction),

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { EventStore } from '../lib/event-store.mjs';
 import { readJson } from '../lib/runtime.mjs';
 import { harvestBoards } from '../tools/harvest-boards.mjs';
-import { discoverEmployerDomains } from '../lib/board-identity.mjs';
+import { discoverEmployerDomains, hasPinnedEmployerBoard } from '../lib/board-identity.mjs';
 import { employerDomains } from '../lib/company-identity.mjs';
 import { checkEligibility, checkSkillMatch } from '../lib/role-filter.mjs';
 import { qualifyRole } from '../lib/role-qualification.mjs';
@@ -517,4 +517,32 @@ test('daily research receives a verified corporate domain and reuses its exact-b
   } finally {
     store.close();
   }
+});
+
+test('a profile-free batch still requires proof for the exact employer tenant', () => {
+  const role = { company: board.company, url: posting(1).absolute_url };
+  const proof = {
+    ...board,
+    employerDomain: 'example.com',
+    identitySourceUrl: 'https://careers.example.com/jobs',
+    identityVerifiedAt: now.toISOString(),
+    identitySourceHash: 'a'.repeat(64),
+  };
+  assert.equal(hasPinnedEmployerBoard(role, { boards: [proof] }), true);
+  for (const entry of [
+    board,
+    { ...proof, identitySourceHash: undefined },
+    { ...proof, identitySourceUrl: 'https://other.example/careers' },
+    { ...proof, identityVerifiedAt: 'invalid' },
+    { ...proof, disabled: true },
+    { ...proof, slug: 'different' },
+    { ...proof, company: 'Different Employer' },
+  ]) {
+    assert.equal(hasPinnedEmployerBoard(role, { boards: [entry] }), false);
+  }
+  assert.equal(hasPinnedEmployerBoard(role, { boards: [proof, { ...proof }] }), false);
+  assert.equal(
+    hasPinnedEmployerBoard({ ...role, url: 'https://other.example/careers' }, { boards: [proof] }),
+    false,
+  );
 });
