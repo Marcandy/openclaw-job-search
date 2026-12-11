@@ -817,3 +817,38 @@ test('restrictive-agreement questions are answered No only from confirmed facts'
       ['question_1'],
     );
 });
+
+test('routine legal name and confirmation email controls reuse exact approved facts', () => {
+  const confirmed = {
+    fields: {
+      firstName: { value: 'Avery', uses: ['application'] },
+      lastName: { value: 'Example', uses: ['application'] },
+      fullName: { value: 'Avery Example', uses: ['application'] },
+      email: { value: 'applicant@example.com', uses: ['application'] },
+    },
+  };
+  const questions = [
+    ['first', 'What is your legal first name?'],
+    ['last', 'What is your legal last name?'],
+    ['name', 'First and last name (legal name)'],
+    ['email', 'Confirm your email'],
+    ['personal', 'Middle Name'],
+    ['otherEmail', 'Confirm your supervisor?s email'],
+  ].map(([key, label]) => ({
+    key,
+    label,
+    type: key === 'otherEmail' ? 'email' : 'text',
+    required: true,
+  }));
+  const plan = mapRoutineQuestions(questions, role(1), confirmed, policy, now);
+  assert.deepEqual(plan.answers, {
+    first: 'firstName',
+    last: 'lastName',
+    name: 'fullName',
+    email: 'email',
+  });
+  assert.deepEqual(
+    plan.blocked.map((field) => field.key),
+    ['personal', 'otherEmail'],
+  );
+});

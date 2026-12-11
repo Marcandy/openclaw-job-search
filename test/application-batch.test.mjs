@@ -66,6 +66,7 @@ test('seven-day and three-company overrides are isolated and do not reapply stal
     cities: [{ id: 'chicago' }, { id: 'philadelphia' }, { id: 'atlanta' }],
     sourceFilter: { maxPostingAgeDays: 5, allowVerifiedActiveOlderPostings: true },
     autonomous: { maxApplicationsPerCompanyPerDay: 2 },
+    companyProfileFilter: { enabled: true, minimumSignalCount: 1 },
     profiles: { fullstack: { sourceFilter: { maxPostingAgeDays: 5 } } },
   };
   const copy = structuredClone(original);
@@ -73,11 +74,13 @@ test('seven-day and three-company overrides are isolated and do not reapply stal
     maxPostingAgeDays: 7,
     maxPerCompany: 3,
     cities: ['chicago', 'philadelphia'],
+    skipCompanyProfile: true,
   });
   assert.equal(batch.sourceFilter.maxPostingAgeDays, 7);
   assert.equal(batch.sourceFilter.allowVerifiedActiveOlderPostings, false);
   assert.equal(batch.autonomous.maxApplicationsPerCompanyPerDay, 3);
   assert.equal(batch.profiles, undefined);
+  assert.deepEqual(batch.companyProfileFilter, { enabled: false, minimumSignalCount: 1 });
   assert.deepEqual(
     batch.cities.map((c) => c.id),
     ['chicago', 'philadelphia'],
@@ -313,6 +316,25 @@ test('pinned prior-answer context and batch limits fail validation if changed', 
     assert.equal(verifyStandingPolicy(runtime, path, { now }).dailyLimit, 15);
     atomicJson(path, { ...policy, dailyLimit: 16 });
     assert.throws(() => verifyStandingPolicy(runtime, path, { now }), /integrity/);
+    const alternate = structuredClone(policy);
+    delete alternate.batch.scopeDigest;
+    alternate.batch.overrides.skipCompanyProfile = true;
+    alternate.batch.overrides.skipApplicantInput = true;
+    atomicJson(path, alternate);
+    assert.throws(() => verifyStandingPolicy(runtime, path, { now }), /sealed dated batch/);
+
+    alternate.batch.scopeDigest = digest({
+      campaignDate: alternate.campaignDate,
+      ...alternate.batch,
+    });
+    atomicJson(path, alternate);
+    assert.throws(() => verifyStandingPolicy(runtime, path, { now }), /integrity/);
+    runtime.config.companyProfileFilter = { enabled: false };
+    assert.throws(() => verifyStandingPolicy(runtime, path, { now }), /integrity/);
+    alternate.verificationCodeEntry = { enabled: false };
+    atomicJson(path, alternate);
+    assert.equal(verifyStandingPolicy(runtime, path, { now }).dailyLimit, 15);
+
     atomicJson(path, policy);
     writeFileSync(context, '{"version":1,"entries":[1]}');
     assert.throws(() => verifyStandingPolicy(runtime, path, { now }), /context changed/);

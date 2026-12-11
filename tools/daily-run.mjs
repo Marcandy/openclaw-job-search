@@ -1,7 +1,11 @@
 #!/usr/bin/env node
-import { reviewedScopeAllows, requireReviewedPosting } from '../lib/reviewed-scope.mjs';
+import {
+  reviewedScopeAllows,
+  requireReviewedPosting,
+  normalizePostingTitle,
+} from '../lib/reviewed-scope.mjs';
 import { approvedBlockedRetry } from '../lib/reviewed-retry.mjs';
-import { discoverEmployerDomains } from '../lib/board-identity.mjs';
+import { discoverEmployerDomains, hasPinnedEmployerBoard } from '../lib/board-identity.mjs';
 import { companyIdentity } from '../lib/company-identity.mjs';
 import { rememberedPreflightFailure, rememberPreflightFailure } from '../lib/preflight-memory.mjs';
 import { readOfficialPosting } from '../lib/official-posting.mjs';
@@ -460,12 +464,13 @@ try {
       funnel: discovered.funnel,
     };
     checkpoint();
+    const skipCompanyProfile = policy.batch?.overrides?.skipCompanyProfile === true;
     const { domains, counts } = await discoverEmployerDomains(
       store,
       registry,
       discovered.candidates.filter((r) => policy.allowedCityIds.includes(r.cityId)),
       runtime.config,
-      { attemptLimit: args.includes('--no-research') ? 0 : 6 },
+      { attemptLimit: skipCompanyProfile || args.includes('--no-research') ? 0 : 6 },
     );
     report.discovery.employerIdentity = counts;
     const identityRejected = new Map();
@@ -522,14 +527,16 @@ try {
           const reason = poolExclusion(r, admitCompany);
           if (reason) return skip(reason);
           const entry = profiles.get(normalizeCompany(r.company));
-          if (!entry)
+          if (skipCompanyProfile && !hasPinnedEmployerBoard(r, registry))
+            return skip('company_identity_unverified');
+          if (!entry && !skipCompanyProfile)
             return skip(
               identityRejected.has(normalizeCompany(r.company)) ||
                 !domains.has(normalizeCompany(r.company))
                 ? 'company_identity_unverified'
                 : 'no_company_profile',
             );
-          const role = { ...r, companyProfile: entry.profile };
+          const role = { ...r, companyProfile: entry?.profile };
           const city = runtime.config.cities.find((c) => c.id === role.cityId);
           const evaluated = evaluateRole(role, city, runtime.config, {
             knownUrls,
@@ -562,13 +569,15 @@ try {
     }
     let pool = await candidates();
     async function replenish() {
-      const stopResearch = args.includes('--no-research')
-        ? 'disabled_by_flag'
-        : researchBatches >= (runtime.config.autonomous?.maxResearchBatches ?? 4)
-          ? 'batch_limit'
-          : Date.now() - started > 55 * 60000
-            ? 'time_limit'
-            : null;
+      const stopResearch = skipCompanyProfile
+        ? 'company_profile_disabled_for_batch'
+        : args.includes('--no-research')
+          ? 'disabled_by_flag'
+          : researchBatches >= (runtime.config.autonomous?.maxResearchBatches ?? 4)
+            ? 'batch_limit'
+            : Date.now() - started > 55 * 60000
+              ? 'time_limit'
+              : null;
       if (stopResearch) {
         report.researchSkipped = { reason: stopResearch };
         return false;
@@ -762,7 +771,7 @@ try {
           live = await driver.preflight(role);
           if (
             !samePosting(live.url, role) ||
-            live.title.trim().toLowerCase() !== role.title.trim().toLowerCase() ||
+            normalizePostingTitle(live.title) !== normalizePostingTitle(role.title) ||
             live.blockedReason
           )
             throw Error(live.blockedReason ?? 'Official posting changed');
@@ -853,7 +862,7 @@ try {
           if (
             final.blockedReason ||
             !samePosting(final.url, d) ||
-            final.title.trim().toLowerCase() !== d.title.trim().toLowerCase() ||
+            normalizePostingTitle(final.title) !== normalizePostingTitle(d.title) ||
             finalPlan.blocked.length ||
             digest(finalPlan.answers) !==
               digest(answerQuestions(live.questions, d, plan.facts).answers) ||
