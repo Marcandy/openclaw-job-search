@@ -38,6 +38,7 @@ import {
   belowCompanyCap,
   beginDailySubmit,
   mapRoutineQuestions,
+  intendedState,
 } from '../lib/daily-policy.mjs';
 import {
   discoverDaily,
@@ -699,6 +700,7 @@ try {
       profilePath: join(runtime.root, 'daily-browser'),
       receiptDir: join(dayDir, runId, 'receipts'),
       location: policy.location,
+      stateQuery: (q, role) => intendedState(q, role, facts)?.name.slice(0, 3),
       headless,
       authorizationDeadline,
       traceFailures: true,
