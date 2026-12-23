@@ -87,7 +87,7 @@ for (const prefix of ['', 'New'])
     await context.route('**/*', (route) =>
       route.fulfill({
         contentType: 'text/html',
-        body: `<h1>Software Engineer</h1><div class="ashby-application-form-container"><div data-field-path="source"><fieldset><label for="missing" class="required">How did you hear about Render?</label><input role="combobox" aria-expanded="false"><div id="choices"></div></fieldset></div><input type="file" id="_systemfield_resume"><span id="filename"></span><button>Submit Application</button></div><script>const input=document.querySelector('input[role=combobox]'),choices=document.querySelector('#choices');input.onclick=input.oninput=()=>{input.setAttribute('aria-expanded','true');if(!input.value.startsWith('${prefix}'))return;choices.innerHTML='<div role="option">Other</div>';choices.firstChild.onclick=()=>{input.value='Other';input.setAttribute('aria-expanded','false');choices.innerHTML=''}};input.onkeydown=e=>{if(e.key==='Escape'){input.setAttribute('aria-expanded','false');choices.innerHTML=''}};document.querySelector('input[type=file]').onchange=e=>document.querySelector('#filename').textContent=e.target.files[0].name;</script>`,
+        body: `<h1>Software Engineer</h1><div class="ashby-application-form-container"><div data-field-path="source"><fieldset><label for="missing" class="required">How did you hear about Render?</label><input role="combobox" aria-expanded="false"><div id="choices"></div></fieldset></div><input type="file" id="_systemfield_resume"><span id="filename"></span><button>Submit Application</button></div><script>const input=document.querySelector('input[role=combobox]'),choices=document.querySelector('#choices');input.onclick=input.oninput=()=>{input.setAttribute('aria-expanded','true');if('${prefix}' && input.value!=='${prefix}')return;choices.innerHTML='<div role="option">Other</div>';choices.firstChild.onclick=()=>{input.value='Other';input.setAttribute('aria-expanded','false');choices.innerHTML=''}};input.onkeydown=e=>{if(e.key==='Escape'){input.setAttribute('aria-expanded','false');choices.innerHTML=''}};document.querySelector('input[type=file]').onchange=e=>document.querySelector('#filename').textContent=e.target.files[0].name;</script>`,
       }),
     );
     const driver = await liveAtsDriver({
@@ -100,7 +100,9 @@ for (const prefix of ['', 'New'])
       const form = await driver.preflight(destination);
       assert.deepEqual(form.questions.find((q) => q.key === 'source').options, ['Other']);
       await driver.fill(destination, { source: 'Other' }, bytes);
-      assert.equal((await driver.inspect(destination)).title, 'Software Engineer');
+      const final = await driver.inspect(destination);
+      assert.equal(final.title, 'Software Engineer');
+      assert.deepEqual(final.questions, form.questions);
     } finally {
       await driver.closePosting();
       await browser.close();
