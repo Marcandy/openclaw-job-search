@@ -55,7 +55,7 @@ import { bump, rankFactGaps } from '../lib/run-insights.mjs';
 import { resumeTitleMismatches } from '../lib/resume-title.mjs';
 import { extractPdf } from '../lib/source-documents.mjs';
 import {
-  modelEligible,
+  actionableQuestions,
   buildAnswerPrompt,
   parseModelReply,
   validateModelAnswers,
@@ -221,8 +221,9 @@ const approvedAnswerContext = policy.answerContextPath
   ? readAnswerContext(policy.answerContextPath)
   : { version: 1, entries: [] };
 async function modelAssist(plan, questions, role, facts) {
-  let eligible = modelEligible(plan.blocked, questions);
-  if (!policy.modelAnswers?.enabled || !eligible.length) return null;
+  let eligible = actionableQuestions(plan.blocked, questions);
+  if (!policy.modelAnswers?.enabled) return null;
+  if (!eligible.length) return { skipped: 'unresolvable_required_control' };
   if (!resumeTexts.has(role.resumePath)) {
     const { pages } = await extractPdf(readFileSync(role.resumePath));
     resumeTexts.set(role.resumePath, pages.map((p) => p.text).join('\n'));
