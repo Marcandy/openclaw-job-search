@@ -47,3 +47,12 @@ test('research respects capacity and selects the highest-fit URL', () => {
   );
   assert.equal(rankResearchTargets(roles, 1, (name) => (name === 'B' ? 0 : 1))[0].url, 'better');
 });
+
+test('language aliases and negated qualifications cannot inflate a match', () => {
+  const result = rankRole(
+    { description: 'Build Node APIs with Node.js. No Python experience required.' },
+    { skills: ['Node.js', 'Python'], skillMismatchFilter: { applicantLanguages: ['node'] } },
+  );
+  assert.deepEqual(result.reasons.direct, ['node.js']);
+  assert.deepEqual(result.reasons.incidental, ['python']);
+});
