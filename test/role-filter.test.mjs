@@ -1643,3 +1643,22 @@ test('sales, developer-relations, demo and acoustics titles are rejected', async
   for (const title of ['Software Engineer', 'Software Engineer II, Fullstack (Ads Platform)'])
     assert.equal(checkTitle(title, config).ok, true, title);
 });
+
+test('dated graduate cohorts require review while ordinary invitations stay eligible', () => {
+  const title = 'Software Engineer - December 2026 Graduates';
+  const description = 'Recently graduated or graduating soon with a degree in computer science.';
+  assert.equal(checkEligibility({ title, description }, config).ok, false);
+  assert.equal(checkEligibility({ title: title + ' only' }, config).ok, false);
+  assert.equal(checkEligibility({ title: title + ' welcome', description }, config).ok, true);
+  assert.equal(
+    checkEligibility(
+      { title: 'Software Engineer', description: 'December 2026 graduates are welcome.' },
+      config,
+    ).ok,
+    true,
+  );
+  assert.equal(
+    checkEligibility({ title, description }, { eligibilityFilter: { enabled: false } }).ok,
+    true,
+  );
+});
