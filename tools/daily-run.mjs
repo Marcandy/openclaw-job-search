@@ -64,6 +64,7 @@ import {
   modelForAttempt,
   buildAnswerReviewPrompt,
   reviewSupportedAnswers,
+  reuseExactAnswers,
 } from '../lib/model-answers.mjs';
 import { readAnswerContext, contextForRole } from '../lib/answer-context.mjs';
 import { desktopNotify } from '../lib/notify.mjs';
@@ -225,7 +226,7 @@ async function modelAssist(plan, questions, role, facts) {
   }
   const resumeText = resumeTexts.get(role.resumePath);
   const request = join(dayDir, 'form-answers-' + Date.now() + '.txt');
-  const answerContext = contextForRole(approvedAnswerContext, role);
+  const answerContext = contextForRole(approvedAnswerContext, role, policy);
   writeFileSync(
     request,
     buildAnswerPrompt({ role, questions: eligible, facts, resumeText, answerContext }),
@@ -786,6 +787,12 @@ try {
           );
           if (!qualification.ok || !site.ok) throw Error(qualification.reason ?? site.reason);
           plan = mapRoutineQuestions(live.questions, role, facts, policy);
+          reuseExactAnswers(
+            plan,
+            live.questions,
+            contextForRole(approvedAnswerContext, role, policy),
+            role,
+          );
           if (plan.blocked.length) {
             try {
               modelAnswers = await modelAssist(plan, live.questions, role, facts);
