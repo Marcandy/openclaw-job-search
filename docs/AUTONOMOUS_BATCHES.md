@@ -24,6 +24,8 @@ Only confirmed receipts count toward `--target-total`. An uncertain delivery sti
 
 Use `--skip-company-profile` when the user authorizes a batch without employer size and growth filters. It admits only official requisitions from an exact, independently verified tenant in the pinned board registry. Use `--skip-applicant-input` to leave email verification handoffs disabled for the batch. Both options are sealed to the dated batch.
 
+See [approved answer reuse and optional Muse assistance](MUSE.md) for experience questions.
+
 ## Private completed-receipt packet
 
 ```json
