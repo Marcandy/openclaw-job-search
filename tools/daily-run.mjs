@@ -213,6 +213,7 @@ async function askOpenClaw(
 
 // Required questions the routine rules left open get one model turn. Only
 // validated answers are used; everything else stays blocked.
+import { compareCandidates, rankMode, rankWithMuse } from '../lib/muse-ranking.mjs';
 import { suggestMuse } from '../lib/muse-provider.mjs';
 const museKey = process.env.MODEL_API_KEY;
 delete process.env.MODEL_API_KEY;
@@ -521,6 +522,7 @@ try {
     // Employers whose ATS refused an application this run (for example a limit on
     // how many roles one person may apply to); their other roles would be refused too.
     const refusedEmployers = new Set();
+    let adjustments = new Map();
     function poolExclusion(r, admitCompany) {
       if (!policy.allowedCityIds.includes(r.cityId)) return 'outside_allowed_cities';
       if (!reviewedScopeAllows(r, policy)) return 'outside_reviewed_batch_scope';
@@ -574,7 +576,7 @@ try {
           };
         })
         .filter(Boolean)
-        .sort((a, b) => (a.bucket === 'backup') - (b.bucket === 'backup') || b.score - a.score);
+        .sort((a, b) => compareCandidates(a, b, adjustments));
       report.poolFunnel = {
         discovered: discovered.candidates.length,
         eligible: pool.length,
@@ -692,13 +694,20 @@ try {
       return true;
     }
     if (!pool.length) await replenish();
+    // Sample the initial queue once. Rebuilds still run every local eligibility check.
+    const authorizationDeadline = campaignDeadline(policy);
+    if (pool.length > 1 && Date.now() + 98000 < authorizationDeadline) {
+      reverify();
+      const priority = await rankWithMuse(pool, { mode: rankMode(policy), key: museKey });
+      adjustments = priority.adjustments;
+      report.museRanking = priority.metrics;
+    }
     report.status = args.includes('--preflight-only') ? 'preflight' : 'applying';
     report.candidateCount = pool.length;
     report.researchUsed = researchBatches > 0;
     checkpoint();
     // Greenhouse's emailed code: wait for the applicant at a visible browser
     // when the policy allows it; otherwise the posting goes to the manual list.
-    const authorizationDeadline = campaignDeadline(policy);
     let finalAuthorization = null;
     const headless = runtime.config.autonomous?.headless ?? false,
       codeRule = policy.verificationCodeEntry;
@@ -769,6 +778,8 @@ try {
           : false;
       },
       attempt: async (role) => {
+        const attemptStarted = performance.now();
+        const resultStart = report.results.length;
         let attemptSucceeded = false;
         let id,
           modelAnswers,
@@ -967,6 +978,13 @@ try {
           });
         } finally {
           finalAuthorization = null;
+          if (report.results.length > resultStart) {
+            Object.assign(report.results.at(-1), {
+              elapsedMs: Math.round(performance.now() - attemptStarted),
+              localScore: role.score,
+              museAdjustment: adjustments.get(role.url) ?? 0,
+            });
+          }
           report.current = null;
           await driver.closePosting({ failed: !attemptSucceeded });
           report.final = dailyUsage(store, policy.timezone);
