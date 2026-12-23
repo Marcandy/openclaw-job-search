@@ -38,6 +38,7 @@ import {
   belowCompanyCap,
   beginDailySubmit,
   mapRoutineQuestions,
+  intendedState,
 } from '../lib/daily-policy.mjs';
 import {
   discoverDaily,
@@ -63,6 +64,7 @@ import {
   modelForAttempt,
   buildAnswerReviewPrompt,
   reviewSupportedAnswers,
+  reuseExactAnswers,
 } from '../lib/model-answers.mjs';
 import { readAnswerContext, contextForRole } from '../lib/answer-context.mjs';
 import { desktopNotify } from '../lib/notify.mjs';
@@ -211,12 +213,15 @@ async function askOpenClaw(
 
 // Required questions the routine rules left open get one model turn. Only
 // validated answers are used; everything else stays blocked.
+import { suggestMuse } from '../lib/muse-provider.mjs';
+const museKey = process.env.MODEL_API_KEY;
+delete process.env.MODEL_API_KEY;
 const resumeTexts = new Map();
 const approvedAnswerContext = policy.answerContextPath
   ? readAnswerContext(policy.answerContextPath)
   : { version: 1, entries: [] };
 async function modelAssist(plan, questions, role, facts) {
-  const eligible = modelEligible(plan.blocked, questions);
+  let eligible = modelEligible(plan.blocked, questions);
   if (!policy.modelAnswers?.enabled || !eligible.length) return null;
   if (!resumeTexts.has(role.resumePath)) {
     const { pages } = await extractPdf(readFileSync(role.resumePath));
@@ -224,25 +229,34 @@ async function modelAssist(plan, questions, role, facts) {
   }
   const resumeText = resumeTexts.get(role.resumePath);
   const request = join(dayDir, 'form-answers-' + Date.now() + '.txt');
-  const answerContext = contextForRole(approvedAnswerContext, role);
-  writeFileSync(
-    request,
-    buildAnswerPrompt({ role, questions: eligible, facts, resumeText, answerContext }),
-  );
-  // A rate-limited model is retried on the fallback model, then again after a wait.
-  const reply = parseModelReply(
-    await retryTransient(
-      (attempt) =>
-        askOpenClaw(request, {
-          sessionKey: `daily-form-answers-${applicationId(role.url)}-${attempt}`,
-          timeoutSeconds: 120,
-          label: 'form-answers',
-          model: modelForAttempt(attempt, policy.researchModel, policy.fallbackModel),
-        }),
-      { delaysMs: MODEL_RETRY_DELAYS },
-    ),
-  );
-  const validation = validateModelAnswers(eligible, reply, facts, resumeText, answerContext);
+  const answerContext = contextForRole(approvedAnswerContext, role, policy);
+  const mode =
+    policy.modelAnswers.museMode === process.env.MUSE_MODE ? process.env.MUSE_MODE : 'off';
+  const { selected, metrics } = await suggestMuse(eligible, answerContext, { mode, key: museKey });
+  eligible = eligible.filter((q) => !selected.some((a) => a.key === q.key));
+  const validation = { accepted: [...selected], rejected: [] };
+  if (eligible.length) {
+    writeFileSync(
+      request,
+      buildAnswerPrompt({ role, questions: eligible, facts, resumeText, answerContext }),
+    );
+    // A rate-limited model is retried on the fallback model, then again after a wait.
+    const reply = parseModelReply(
+      await retryTransient(
+        (attempt) =>
+          askOpenClaw(request, {
+            sessionKey: `daily-form-answers-${applicationId(role.url)}-${attempt}`,
+            timeoutSeconds: 120,
+            label: 'form-answers',
+            model: modelForAttempt(attempt, policy.researchModel, policy.fallbackModel),
+          }),
+        { delaysMs: MODEL_RETRY_DELAYS },
+      ),
+    );
+    const generated = validateModelAnswers(eligible, reply, facts, resumeText, answerContext);
+    validation.accepted.push(...generated.accepted);
+    validation.rejected.push(...generated.rejected);
+  }
   const drafted = validation.accepted.filter((a) =>
     ['resume', 'prior', 'inference', 'honest_negative'].includes(a.basis),
   );
@@ -284,7 +298,7 @@ async function modelAssist(plan, questions, role, facts) {
   ];
   const rejected = [...validation.rejected, ...checked.rejected];
   applyModelAnswers(plan, accepted, role);
-  return { accepted, rejected };
+  return { accepted, rejected, muse: metrics };
 }
 
 // Pages that refuse automated reads, so a cited excerpt there can never be checked.
@@ -699,6 +713,7 @@ try {
       profilePath: join(runtime.root, 'daily-browser'),
       receiptDir: join(dayDir, runId, 'receipts'),
       location: policy.location,
+      stateQuery: (q, role) => intendedState(q, role, facts)?.name.slice(0, 3),
       headless,
       authorizationDeadline,
       traceFailures: true,
@@ -784,6 +799,12 @@ try {
           );
           if (!qualification.ok || !site.ok) throw Error(qualification.reason ?? site.reason);
           plan = mapRoutineQuestions(live.questions, role, facts, policy);
+          reuseExactAnswers(
+            plan,
+            live.questions,
+            contextForRole(approvedAnswerContext, role, policy),
+            role,
+          );
           if (plan.blocked.length) {
             try {
               modelAnswers = await modelAssist(plan, live.questions, role, facts);
@@ -802,6 +823,7 @@ try {
               title: role.title,
               url: role.url,
               status: 'preflight_passed',
+              muse: modelAnswers?.muse,
               questions: live.questions.length,
               required: live.questions.filter((q) => q.required).length,
             });
