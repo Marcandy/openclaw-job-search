@@ -18,6 +18,9 @@ test('an unsupported required field prevents spending model calls on partial dra
 });
 test('employer instructions can appear in public prose before browser inspection', () => {
   for (const text of [
+    'No AI-generated cover letters.',
+    'Use of generative AI is prohibited.',
+    'AI tools are not allowed in the process.',
     'Please do not use AI to answer',
     'Don\u2019t use ChatGPT',
     'AI-generated responses are not accepted',
@@ -26,6 +29,7 @@ test('employer instructions can appear in public prose before browser inspection
     assert.ok(prohibitsApplicationAI(text));
   for (const text of [
     'We build AI systems.',
+    'No air travel required.',
     'No AI experience required.',
     "We don't use AI to score applications.",
     'Test code without AI assistants.',
