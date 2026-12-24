@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { liveAtsDriver } from '../lib/live-ats-driver.mjs';
+import { liveAtsDriver, greenhouseGroupInput, greenhouseChoice } from '../lib/live-ats-driver.mjs';
 
 for (const scenario of [
   { name: 'releases a known non-delivery for replacement', writes: [], held: false },
@@ -511,3 +511,25 @@ for (const scenario of ['delayed', 'missing', 'ambiguous', 'uncommitted', 'plain
     }
   });
 }
+
+test('Greenhouse fieldset binds exact named child and rejects extra or ambiguous selections', async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    const key = 'question_123[]';
+    const boxes =
+      '<label><input type="checkbox" name="question_123[]">A</label><label><input type="checkbox" name="question_123[]">B</label>';
+    await page.setContent('<fieldset id="question_123[]">' + boxes + '</fieldset>');
+    const first = await greenhouseGroupInput(page, key);
+    await (await greenhouseChoice(first, 'B')).check();
+    assert.ok(await (await greenhouseChoice(first, 'B')).isChecked());
+    await first.check();
+    await assert.rejects(greenhouseChoice(first, 'B'), /Additional/);
+    await page.setContent('<fieldset id="question_123[]">' + boxes + boxes + '</fieldset>');
+    await assert.rejects(greenhouseChoice(first, 'B'), /Exact/);
+    await page.setContent('<fieldset id="question_123[]">' + boxes + '</fieldset>' + boxes);
+    await assert.rejects(greenhouseGroupInput(page, key), /ambiguous/);
+  } finally {
+    await browser.close();
+  }
+});
