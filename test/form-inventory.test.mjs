@@ -246,3 +246,24 @@ test('application inventory excludes unrelated site-search controls', async () =
     },
   );
 });
+
+test('Ashby phone and SMS require independent answers even under one field path', async () => {
+  const html =
+    '<div data-field-path="phone"><label for="phone">Phone</label><input type="tel" id="phone"><label><input type="radio" name="communicationConsent" required>No - I do not consent to receiving text messages</label><label><input type="radio" name="communicationConsent">Yes - I consent to receiving text messages</label></div>';
+  await withForm(html, async (page) => {
+    const { questions, warnings } = await inspectApplicationForm(page);
+    assert.deepEqual(
+      questions.map((q) => [q.key, q.kind, q.required]),
+      [
+        ['phone', 'fact', false],
+        ['communicationConsent', 'consent', true],
+      ],
+    );
+    assert.deepEqual(warnings, []);
+    await page
+      .locator('label')
+      .last()
+      .evaluate((e) => e.append(' and marketing'));
+    assert.match((await inspectApplicationForm(page)).warnings.join(' '), /Ambiguous duplicate/);
+  });
+});

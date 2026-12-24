@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { runReplacementQueue } from '../lib/replacement-queue.mjs';
 import assert from 'node:assert/strict';
 import { rankWithMuse, rankMode, compareCandidates } from '../lib/muse-ranking.mjs';
 
@@ -118,4 +119,37 @@ test('clip direct evidence and omit sensitive, adversarial and excess fragments'
   assert.equal(metrics.status, 'ok');
   assert.equal(inputs.length, 8);
   for (const item of inputs) assert.equal(item.text, '- teams use skill in production');
+});
+
+test('late close matches get a single request without retrying an exhausted role', async () => {
+  const all = [{ ...pool[0], url: 'spent' }],
+    order = [];
+  let calls = 0,
+    metrics;
+  await runReplacementQueue({
+    candidates: () => all,
+    replenish: () => {
+      if (all.length === 1) all.push(...pool);
+      else all.push(...pool.map((r) => ({ ...r, url: 'late' + r.url })));
+      return true;
+    },
+    prioritize: async (pending) => {
+      if (metrics?.attempts) return;
+      assert.deepEqual(pending, pool);
+      const result = await rankWithMuse(pending, {
+        mode: 'assist',
+        key: 'key',
+        fetcher: async () => {
+          calls++;
+          return response(decisions);
+        },
+      });
+      metrics = result.metrics;
+      pending.sort((a, b) => compareCandidates(a, b, result.adjustments));
+    },
+    shouldStop: (n) => n === 5,
+    attempt: (r) => order.push(r.url),
+  });
+  assert.equal(calls, 1);
+  assert.deepEqual(order, ['spent', 'second', 'first', 'latefirst', 'latesecond']);
 });

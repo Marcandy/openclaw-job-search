@@ -767,6 +767,19 @@ test("pronouns use the applicant's confirmed answer when one is on file", () => 
       },
     },
   };
+  for (const label of ['How do you pronounce your name?', 'Name pronunciation and pronouns']) {
+    for (const required of [true, false]) {
+      const plan = mapRoutineQuestions(
+        [{ ...pronouns, label, type: 'text', options: [], required }],
+        role(1),
+        f,
+        policy,
+        now,
+      );
+      assert.equal(plan.answers.question_1, undefined);
+      assert.equal(plan.blocked.length, Number(required));
+    }
+  }
   const choice = mapRoutineQuestions([pronouns], role(1), f, policy, now);
   assert.equal(choice.facts.fields[choice.answers.question_1].value, 'He/him/his');
   const text = mapRoutineQuestions(
