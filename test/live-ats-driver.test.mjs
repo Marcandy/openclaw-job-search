@@ -250,6 +250,17 @@ test('Greenhouse dropdown choices are read by opening the menu, without choosing
     const page = context.pages().at(-1);
     assert.equal(await page.locator('#question_1').inputValue(), '');
     assert.equal(await page.locator('[role=option]').count(), 0, 'menu closed again');
+    await driver.closePosting();
+    const ashby = await driver.preflight({
+      source: 'ashby',
+      title: 'Software Engineer',
+      url: 'https://jobs.ashbyhq.com/example/00000000-0000-0000-0000-000000000001',
+    });
+    assert.deepEqual(ashby.questions.find((q) => q.key === 'question_1').options, [
+      'LinkedIn',
+      'Other',
+      'Other job boards',
+    ]);
   } finally {
     await driver.closePosting();
     await browser.close();
