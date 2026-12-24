@@ -694,13 +694,15 @@ try {
       return true;
     }
     if (!pool.length) await replenish();
-    // Sample the initial queue once. Rebuilds still run every local eligibility check.
     const authorizationDeadline = campaignDeadline(policy);
-    if (pool.length > 1 && Date.now() + 98000 < authorizationDeadline) {
+    // A sparse initial queue need not spend (or forfeit) the run's single request.
+    async function prioritize(pending) {
+      if (report.museRanking?.attempts || Date.now() + 98000 >= authorizationDeadline) return;
       reverify();
-      const priority = await rankWithMuse(pool, { mode: rankMode(policy), key: museKey });
+      const priority = await rankWithMuse(pending, { mode: rankMode(policy), key: museKey });
       adjustments = priority.adjustments;
       report.museRanking = priority.metrics;
+      pending.sort((a, b) => compareCandidates(a, b, adjustments));
     }
     report.status = args.includes('--preflight-only') ? 'preflight' : 'applying';
     report.candidateCount = pool.length;
@@ -761,6 +763,7 @@ try {
     const queue = await runReplacementQueue({
       candidates,
       replenish,
+      prioritize,
       shouldStop: (attempted) => {
         try {
           reverify();
