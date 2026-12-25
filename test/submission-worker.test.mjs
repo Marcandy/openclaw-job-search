@@ -26,6 +26,9 @@ async function fixture(fn) {
             title: 'Engineer',
             location: 'Chicago',
             source: 'greenhouse',
+            postingId: 'greenhouse:acme:1',
+            dateEvidence: 'publication',
+            postedDate: new Date().toISOString(),
             url: 'https://job-boards.greenhouse.io/acme/jobs/1',
           },
         ],
@@ -43,6 +46,14 @@ async function fixture(fn) {
   const s = new EventStore(join(dir, 'campaign.sqlite'));
   let submits = 0;
   const driver = {
+    fetcher: async () =>
+      Response.json({
+        id: 1,
+        title: 'Engineer',
+        content: 'Build applications',
+        absolute_url: state.submissionManifest.destinations[0].url,
+        first_published: state.submissionManifest.destinations[0].postedDate,
+      }),
     preflight: async (d) => ({ url: d.url, title: d.title, questions: [] }),
     fill: async () => {},
     inspect: async (d) => ({ url: d.url, questions: [] }),

@@ -47,6 +47,10 @@ for (const [cityLabel, buckets] of Object.entries(state.pool ?? {})) {
         location: role.location,
         url: role.url,
         source: role.source,
+        postingId: role.postingId,
+        postedDate: role.postedDate,
+        dateEvidence: role.dateEvidence,
+        publicationConflict: role.publicationConflict,
         // The legacy pool stored prose notes rather than the posted description.
         description: role.researchNotes ?? '',
         ...salaryFromNotes(role.researchNotes),

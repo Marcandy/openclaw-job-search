@@ -148,7 +148,7 @@ test('normal Greenhouse discovery enforces the rolling age cap and office eligib
   const registry = { boards: [b] };
   const url = 'https://job-boards.greenhouse.io/acme/jobs/123';
   const clock = new Date('2032-03-08T02:00:00Z');
-  const boundary = clock.getTime() - 7 * 86400000;
+  const boundary = clock.getTime() - 5 * 86400000;
   const batch = applyBatchOverrides(config, { maxPostingAgeDays: 7 });
   batch.cities = [{ id: 'us-remote' }];
   const jobs = [
@@ -194,10 +194,7 @@ test('normal Greenhouse discovery enforces the rolling age cap and office eligib
       },
     };
     const other = await discoverDaily(store, relaxed, registry, options);
-    assert.ok(other.candidates.find((j) => j.postingId.endsWith(':124')));
-    const undated = other.candidates.find((j) => j.postingId.endsWith(':126'));
-    assert.ok(undated);
-    assert.equal(checkSource(undated, relaxed, clock).capBucket, null);
+    assert.deepEqual(other.candidates, result.candidates);
     assert.ok(!other.candidates.find((j) => j.postingId.endsWith(':125')));
   } finally {
     store.close();

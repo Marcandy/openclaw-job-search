@@ -1133,11 +1133,9 @@
     "rejectUnpaid": true,
     "rejectContractOnly": true,
     "preferredPostingAgeDays": 4,
-    "maxPostingAgeDays": 30,
-    "undatedPostingRule": {
-      "note": "Some ATSes (Rippling, and Lever in many configurations) never publish a posting date. Demoting those roles would penalize the employer's ATS rather than the role, so an undated posting is capped at backup UNLESS the researcher supplies verifiedActiveOn equal to the campaign date. The specification already requires confirming that every posting is open on the day of the run, and 'is it open right now' is the fact the freshness rule is a proxy for. A stale verifiedActiveOn from an earlier date does not count.",
-      "acceptVerifiedActiveOn": true
-    }
+    "maxPostingAgeDays": 5,
+    "requireOfficialPostingDate": true,
+    "allowVerifiedActiveOlderPostings": false
   },
   "atsPreference": {
     "note": "Ranking tiebreaker only for fit. Measured ledger conversion still decides whether a slot is worth spending: an unmeasured or zero-rate ATS behaves like a zero. Updated 2026-09-11 from openclaw-application-log.csv.",

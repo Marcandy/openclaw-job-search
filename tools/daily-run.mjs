@@ -8,7 +8,7 @@ import { approvedBlockedRetry } from '../lib/reviewed-retry.mjs';
 import { discoverEmployerDomains, hasPinnedEmployerBoard } from '../lib/board-identity.mjs';
 import { companyIdentity } from '../lib/company-identity.mjs';
 import { rememberedPreflightFailure, rememberPreflightFailure } from '../lib/preflight-memory.mjs';
-import { readOfficialPosting } from '../lib/official-posting.mjs';
+import { requireFresh, readBoundPosting } from '../lib/official-posting.mjs';
 import { campaignDeadline, requireTime, batchProgress } from '../lib/run-budget.mjs';
 import { qualifyRole, checkActualLocation } from '../lib/role-qualification.mjs';
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
@@ -42,7 +42,6 @@ import {
 } from '../lib/daily-policy.mjs';
 import {
   discoverDaily,
-  checkActivePosting,
   postingLocation,
   profileCurrent,
   rankResearchTargets,
@@ -559,6 +558,8 @@ try {
     const refusedEmployers = new Set();
     let adjustments = new Map();
     function poolExclusion(r, admitCompany) {
+      const source = checkSource(r, runtime.config);
+      if (!source.ok) return source.ageReason ?? 'source';
       if (!policy.allowedCityIds.includes(r.cityId)) return 'outside_allowed_cities';
       if (!reviewedScopeAllows(r, policy)) return 'outside_reviewed_batch_scope';
       if (store.get(applicationId(r.url)) && !approvedBlockedRetry(store, r, policy))
@@ -769,19 +770,17 @@ try {
       authorizationDeadline,
       traceFailures: true,
       postingReader: async (destination) => {
-        const posting = await readOfficialPosting(destination);
-        const source = checkActivePosting(posting, runtime.config);
-        if (!source.ok) throw Object.assign(Error(source.reason), { ageReason: source.ageReason });
+        const posting = await readBoundPosting(destination, runtime.config);
         const city = runtime.config.cities.find((c) => c.id === destination.cityId);
         if (!city || !postingLocation(posting, city))
           throw Error('Official posting location changed');
         return posting;
       },
-      beforeSubmit: () => {
+      beforeSubmit: async (destination, phase) => {
         requireTime(authorizationDeadline);
         reverify();
         if (!finalAuthorization) throw Error('No current destination authorization');
-        finalAuthorization();
+        await finalAuthorization(destination, phase);
       },
       progress: (current) => {
         report.current = current;
@@ -861,6 +860,7 @@ try {
           );
           if (plan.blocked.length) {
             try {
+              requireFresh(role, runtime.config);
               modelAnswers = await modelAssist(plan, live.questions, role, facts);
             } catch (error) {
               modelAnswers = { error: error.message };
@@ -920,7 +920,17 @@ try {
           );
           store.transition(id, runId, 'filling');
           filled = answerQuestions(live.questions, d, plan.facts).answers;
-          finalAuthorization = () => {
+          finalAuthorization = async (destination, phase) => {
+            if (destination !== d) throw Error('Destination changed');
+            const currentPosting = await readBoundPosting(role, runtime.config);
+            const destinationCity = runtime.config.cities.find((c) => c.id === role.cityId);
+            if (
+              !destinationCity ||
+              !postingLocation(currentPosting, destinationCity) ||
+              digest(currentPosting.compensation) !== digest(role.compensation)
+            )
+              throw Error('Posting location or compensation changed');
+            reverify();
             verifyManifestAuthorization(state, subRuntime);
             const current = store.get(id);
             if (
@@ -931,6 +941,13 @@ try {
               throw Error('Destination claim changed before final submit');
             const usage = dailyUsage(store, policy.timezone);
             if (usage.occupied > policy.dailyLimit) throw Error('Daily capacity exceeded');
+            requireFresh(role, runtime.config);
+            if (phase === 'initial_submit') {
+              beginDailySubmit(store, id, runId, policy);
+              startedSubmit = true;
+            } else if (!startedSubmit || phase !== 'verification_code')
+              throw Error('Unexpected submit phase');
+            requireFresh(role, runtime.config);
           };
           await driver.fill(d, filled, readFileSync(d.resumePath));
           const final = await driver.inspect(d),
@@ -947,8 +964,7 @@ try {
             throw Error('Live form changed after filling');
           reverify();
           verifyManifestAuthorization(state, subRuntime);
-          beginDailySubmit(store, id, runId, policy);
-          startedSubmit = true;
+          requireFresh(role, runtime.config);
           const receipt = await driver.submit(d);
           store.transition(id, runId, 'submitted', {
             receipt,
@@ -978,7 +994,7 @@ try {
               reason: e.message,
               evidence: e.evidence,
             });
-            if (startedSubmit && e.rejectedBeforeDelivery)
+            if (startedSubmit && !e.ageReason && e.rejectedBeforeDelivery)
               store.transition(id, runId, 'blocked', {
                 reason: 'Verified pre-delivery block; release slot and select another role',
                 reconciliationReason: e.message,
@@ -987,7 +1003,12 @@ try {
           }
           // Stopped at the emailed-code gate and verified as not sent: list it
           // with the filled answers so the applicant can finish it by hand.
-          if (startedSubmit && e.rejectedBeforeDelivery && e.evidence?.deliveryGate) {
+          if (
+            startedSubmit &&
+            !e.ageReason &&
+            e.rejectedBeforeDelivery &&
+            e.evidence?.deliveryGate
+          ) {
             try {
               recordManualCompletion(
                 runtime.root,

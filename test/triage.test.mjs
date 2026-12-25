@@ -228,6 +228,9 @@ test('2026-09-10: triage permits blocked retries while preserving submission and
         chicago: {
           leads: names.map((company) => ({
             company,
+            url: 'https://job-boards.greenhouse.io/example/jobs/1',
+            postedDate: new Date().toISOString(),
+            dateEvidence: 'publication',
             title: 'Software Engineer',
             location: 'Chicago, IL',
           })),
