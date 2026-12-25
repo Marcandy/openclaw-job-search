@@ -92,7 +92,12 @@ if (option('--policy-hash') && option('--policy-hash') !== policy.hash) {
 const initial = dailyUsage(store, policy.timezone),
   dayDir = join(runtime.root, 'daily', initial.day);
 mkdirSync(dayDir, { recursive: true });
+import { usageRecord, summarizeBatch } from '../lib/batch-metrics.mjs';
+import { randomUUID as traceId } from 'node:crypto';
+const record = (call) => report.calls.push(call);
 const report = {
+  batchId: option('--batch-id') ?? policy.batch?.id ?? initial.day,
+  calls: [],
   day: initial.day,
   target: policy.dailyLimit,
   startedAt: new Date().toISOString(),
@@ -109,6 +114,7 @@ function checkpoint() {
     report.results,
     policy.batch?.maxAdditionalDeliveries ?? policy.dailyLimit,
   );
+  report.metrics = summarizeBatch([report]);
   report.updatedAt = new Date().toISOString();
   atomicJson(reportPath, report);
   atomicJson(join(dayDir, 'report.json'), report);
@@ -156,59 +162,81 @@ function samePosting(actual, d) {
 const MODEL_RETRY_DELAYS = [0, 30000, 45000];
 async function askOpenClaw(
   messageFile,
-  { sessionKey, timeoutSeconds, label, model = policy.researchModel },
+  { sessionKey, timeoutSeconds, label, attempt, model = policy.researchModel },
 ) {
-  const result = await new Promise((resolve, reject) => {
-    const child = spawn(
-      process.execPath,
-      [
-        policy.openclawCli,
-        'agent',
-        '--agent',
-        'main',
-        '--session-key',
-        sessionKey,
-        '--model',
+  const start = Date.now();
+  let usage,
+    status = 'failed';
+  try {
+    const result = await new Promise((resolve, reject) => {
+      const child = spawn(
+        process.execPath,
+        [
+          policy.openclawCli,
+          'agent',
+          '--agent',
+          'main',
+          '--session-key',
+          sessionKey,
+          '--model',
+          model,
+          '--thinking',
+          'low',
+          '--message-file',
+          messageFile,
+          '--timeout',
+          String(timeoutSeconds),
+          '--json',
+        ],
+        { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] },
+      );
+      let out = '',
+        err = '';
+      const timer = setTimeout(
+        () => {
+          child.kill();
+          reject(Error(`OpenClaw ${label} timeout`));
+        },
+        (timeoutSeconds + 100) * 1000,
+      );
+      child.stdout.on('data', (b) => {
+        out += b;
+        if (out.length > 8000000) child.kill();
+      });
+      child.stderr.on('data', (b) => {
+        err = (err + b).slice(-5000);
+      });
+      child.on('error', (e) => {
+        clearTimeout(timer);
+        reject(e);
+      });
+      child.on('exit', (code) => {
+        clearTimeout(timer);
+        if (code) reject(Error(`OpenClaw ${label} failed: ` + err));
+        else resolve(out);
+      });
+    });
+    const envelope = JSON.parse(result);
+    const meta = (envelope.result ?? envelope).meta?.agentMeta;
+    usage = meta?.usage ?? (envelope.result ?? envelope).usage;
+    status = 'ok';
+    atomicJson(join(dayDir, `${label}-response-${Date.now()}.json`), envelope);
+    return (envelope.result?.payloads ?? envelope.payloads ?? [])
+      .map((p) => p.text ?? '')
+      .join('\n');
+  } finally {
+    record(
+      usageRecord({
+        provider: 'openclaw',
         model,
-        '--thinking',
-        'low',
-        '--message-file',
-        messageFile,
-        '--timeout',
-        String(timeoutSeconds),
-        '--json',
-      ],
-      { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] },
+        stage: label,
+        attempt: attempt + 1,
+        status,
+        elapsedMs: Date.now() - start,
+        usage,
+      }),
     );
-    let out = '',
-      err = '';
-    const timer = setTimeout(
-      () => {
-        child.kill();
-        reject(Error(`OpenClaw ${label} timeout`));
-      },
-      (timeoutSeconds + 100) * 1000,
-    );
-    child.stdout.on('data', (b) => {
-      out += b;
-      if (out.length > 8000000) child.kill();
-    });
-    child.stderr.on('data', (b) => {
-      err = (err + b).slice(-5000);
-    });
-    child.on('error', (e) => {
-      clearTimeout(timer);
-      reject(e);
-    });
-    child.on('exit', (code) => {
-      clearTimeout(timer);
-      if (code) reject(Error(`OpenClaw ${label} failed: ` + err));
-      else resolve(out);
-    });
-  });
-  const envelope = JSON.parse(result);
-  atomicJson(join(dayDir, `${label}-response-${Date.now()}.json`), envelope);
-  return (envelope.result?.payloads ?? envelope.payloads ?? []).map((p) => p.text ?? '').join('\n');
+  }
 }
 
 // Required questions the routine rules left open get one model turn. Only
@@ -234,7 +262,11 @@ async function modelAssist(plan, questions, role, facts) {
   const answerContext = contextForRole(approvedAnswerContext, role, policy);
   const mode =
     policy.modelAnswers.museMode === process.env.MUSE_MODE ? process.env.MUSE_MODE : 'off';
-  const { selected, metrics } = await suggestMuse(eligible, answerContext, { mode, key: museKey });
+  const { selected, metrics } = await suggestMuse(eligible, answerContext, {
+    mode,
+    key: museKey,
+    record,
+  });
   eligible = eligible.filter((q) => !selected.some((a) => a.key === q.key));
   const validation = { accepted: [...selected], rejected: [] };
   if (eligible.length) {
@@ -247,6 +279,7 @@ async function modelAssist(plan, questions, role, facts) {
       await retryTransient(
         (attempt) =>
           askOpenClaw(request, {
+            attempt,
             sessionKey: `daily-form-answers-${applicationId(role.url)}-${attempt}`,
             timeoutSeconds: 120,
             label: 'form-answers',
@@ -274,6 +307,7 @@ async function modelAssist(plan, questions, role, facts) {
         await retryTransient(
           (attempt) =>
             askOpenClaw(reviewFile, {
+              attempt,
               sessionKey: `daily-form-review-${applicationId(role.url)}-${attempt}`,
               timeoutSeconds: 120,
               label: 'form-answer-review',
@@ -361,6 +395,7 @@ async function researchRound(companies, retryNote) {
     (attempt) => {
       report.employerResearchCalls++;
       return askOpenClaw(request, {
+        attempt,
         sessionKey: `daily-company-research-${initial.day}-${Date.now()}-${attempt}`,
         timeoutSeconds: 900,
         label: 'research',
@@ -699,7 +734,11 @@ try {
     async function prioritize(pending) {
       if (report.museRanking?.attempts || Date.now() + 98000 >= authorizationDeadline) return;
       reverify();
-      const priority = await rankWithMuse(pending, { mode: rankMode(policy), key: museKey });
+      const priority = await rankWithMuse(pending, {
+        mode: rankMode(policy),
+        key: museKey,
+        record,
+      });
       adjustments = priority.adjustments;
       report.museRanking = priority.metrics;
       pending.sort((a, b) => compareCandidates(a, b, adjustments));
@@ -922,6 +961,7 @@ try {
             title: role.title,
             url: role.url,
             status: 'submitted',
+            receiptId: id,
             receiptPath: receipt.screenshotPath,
             modelAnswers,
           });
@@ -983,6 +1023,7 @@ try {
           finalAuthorization = null;
           if (report.results.length > resultStart) {
             Object.assign(report.results.at(-1), {
+              attemptId: traceId(),
               elapsedMs: Math.round(performance.now() - attemptStarted),
               localScore: role.score,
               museAdjustment: adjustments.get(role.url) ?? 0,
