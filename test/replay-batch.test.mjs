@@ -46,8 +46,18 @@ test('frozen replay exercises screening, fake delivery holds and provider withou
   assert.deepEqual(result, await replay(undefined, { assist: true }));
   assert.equal(result.errors, 0);
   assert.equal(result.reads, 20);
-  assert.equal(result.calls, 1);
-  assert.equal(result.rankStatus, 'ok');
-  assert.equal(result.unknownTokens, 1);
+  assert.equal(result.calls, 0);
+  assert.equal(result.rankStatus, 'ineligible');
+  const local = await replay(undefined, { adaptive: true, writing: true });
+  const assisted = await replay(undefined, { adaptive: true, assist: true, writing: true });
+  assert.equal(assisted.unknownTokens, assisted.calls);
+  assert.equal(assisted.receipts, local.receipts);
+  assert.equal(assisted.stages.topics.calls, local.stages['form-answers'].calls);
+  assert.equal(
+    assisted.stages['form-answer-review'].calls,
+    local.stages['form-answer-review'].calls,
+  );
+  assert.ok(assisted.estimatedWireTokens < local.estimatedWireTokens);
+  assert.equal(assisted.totalTokensPerReceipt, null);
   assert.ok(result.receipts > 0);
 });

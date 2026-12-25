@@ -93,7 +93,10 @@ const initial = dailyUsage(store, policy.timezone),
 mkdirSync(dayDir, { recursive: true });
 import { usageRecord, summarizeBatch } from '../lib/batch-metrics.mjs';
 import { randomUUID as traceId } from 'node:crypto';
-const record = (call) => report.calls.push(call);
+const record = (call) => {
+  report.calls.push(call);
+  checkpoint();
+};
 const report = {
   batchId: option('--batch-id') ?? policy.batch?.id ?? initial.day,
   calls: [],
@@ -241,7 +244,10 @@ async function askOpenClaw(
 // Required questions the routine rules left open get one model turn. Only
 // validated answers are used; everything else stays blocked.
 import { compareCandidates, rankMode, rankWithMuse } from '../lib/muse-ranking.mjs';
+import { museSession } from '../lib/muse-session.mjs';
+import { prohibitsApplicationAI } from '../lib/question-semantics.mjs';
 import { suggestMuse } from '../lib/muse-provider.mjs';
+const session = museSession(store, policy);
 const museKey = process.env.MODEL_API_KEY;
 delete process.env.MODEL_API_KEY;
 const resumeTexts = new Map();
@@ -250,7 +256,12 @@ const approvedAnswerContext = policy.answerContextPath
   : { version: 1, entries: [] };
 async function modelAssist(plan, questions, role, facts) {
   let eligible = actionableQuestions(plan.blocked, questions);
-  if (!policy.modelAnswers?.enabled) return null;
+  if (
+    policy.modelAnswers?.enabled !== true ||
+    prohibitsApplicationAI(role.description) ||
+    questions.some((q) => prohibitsApplicationAI(q.label))
+  )
+    return null;
   if (!eligible.length) return { skipped: 'unresolvable_required_control' };
   if (!resumeTexts.has(role.resumePath)) {
     const { pages } = await extractPdf(readFileSync(role.resumePath));
@@ -264,6 +275,8 @@ async function modelAssist(plan, questions, role, facts) {
   const { selected, metrics } = await suggestMuse(eligible, answerContext, {
     mode,
     key: museKey,
+    session,
+    scope: digest([role.url, role.resumePath, answerContext]),
     record,
   });
   eligible = eligible.filter((q) => !selected.some((a) => a.key === q.key));
@@ -737,15 +750,18 @@ try {
     const authorizationDeadline = campaignDeadline(policy);
     // A sparse initial queue need not spend (or forfeit) the run's single request.
     async function prioritize(pending) {
-      if (report.museRanking?.attempts || Date.now() + 98000 >= authorizationDeadline) return;
+      if (Date.now() + 98000 >= authorizationDeadline) return;
       reverify();
       const priority = await rankWithMuse(pending, {
         mode: rankMode(policy),
         key: museKey,
+        session,
         record,
       });
-      adjustments = priority.adjustments;
-      report.museRanking = priority.metrics;
+      for (const [url, adjustment] of priority.adjustments) adjustments.set(url, adjustment);
+      (report.museRankBatches ??= []).push(priority.metrics);
+      if (!report.museRanking?.attempts || priority.metrics.attempts)
+        report.museRanking = priority.metrics;
       pending.sort((a, b) => compareCandidates(a, b, adjustments));
     }
     report.status = args.includes('--preflight-only') ? 'preflight' : 'applying';
@@ -825,7 +841,8 @@ try {
       attempt: async (role) => {
         const attemptStarted = performance.now();
         const resultStart = report.results.length;
-        let attemptSucceeded = false;
+        let attemptSucceeded = false,
+          formReady = false;
         let id,
           modelAnswers,
           startedSubmit = false,
@@ -874,6 +891,7 @@ try {
             throw Object.assign(Error('Required fields blocked: ' + JSON.stringify(plan.blocked)), {
               blocked: plan.blocked,
             });
+          formReady = true;
           if (args.includes('--preflight-only')) {
             attemptSucceeded = true;
             report.results.push({
@@ -1049,6 +1067,7 @@ try {
           if (report.results.length > resultStart) {
             Object.assign(report.results.at(-1), {
               attemptId: traceId(),
+              formReady,
               elapsedMs: Math.round(performance.now() - attemptStarted),
               localScore: role.score,
               museAdjustment: adjustments.get(role.url) ?? 0,
@@ -1104,6 +1123,8 @@ try {
         status: report.status,
         target: policy.dailyLimit,
         ...report.final,
+        batchId: report.batchId,
+        metrics: report.metrics,
         reportPath,
         batchProgress: report.batchProgress,
         stopReason: report.stopReason,

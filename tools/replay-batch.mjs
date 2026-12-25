@@ -1,3 +1,5 @@
+import { simulateWriting } from './replay-forms.mjs';
+import { museSession } from '../lib/muse-session.mjs';
 import { EventStore } from '../lib/event-store.mjs';
 import { discoverDaily } from '../lib/daily-discovery.mjs';
 import { readJson } from '../lib/runtime.mjs';
@@ -65,7 +67,10 @@ export function synthetic({ reverse = false } = {}) {
     budget: 20,
   };
 }
-export async function replay(data = synthetic(), { assist = false, adaptive = false } = {}) {
+export async function replay(
+  data = synthetic(),
+  { assist = false, adaptive = false, writing = false } = {},
+) {
   const store = new EventStore(':memory:'),
     config = readJson(new URL('../campaign.config.json', import.meta.url));
   config.sourceFilter.maxPostingAgeDays = 5;
@@ -96,14 +101,26 @@ export async function replay(data = synthetic(), { assist = false, adaptive = fa
     const good = (r) => data.labels[r.url] === 'qualified';
     const pool = candidates.map((r) => ({ ...r, score: r.fitScore, bucket: 'primary' }));
     const run = store.startRun();
+    report.runId = run;
+    report.discovery = { funnel };
     let adjustments = new Map(),
       estimatedTokens = 0,
       confirmed = 0;
     const order = () => pool.slice().sort((a, b) => compareCandidates(a, b, adjustments));
+    const session = museSession(
+      store,
+      { modelAnswers: { enabled: assist }, dailyLimit: 10, sourceDigest: 'fixture-v1' },
+      {},
+    );
+    const record = (c) => report.calls.push(c);
+    const estimate = (input, output) => {
+      estimatedTokens += Math.ceil((input.length + output.length) / 4);
+    };
     const rank = await rankWithMuse(pool, {
+      session,
       mode: assist ? 'assist' : 'off',
       key: 'fixture',
-      record: (c) => report.calls.push(c),
+      record,
       fetcher: async (_, options) => {
         const inputs = JSON.parse(JSON.parse(options.body).messages[1].content);
         const content = JSON.stringify({
@@ -116,17 +133,18 @@ export async function replay(data = synthetic(), { assist = false, adaptive = fa
             };
           }),
         });
-        estimatedTokens += Math.ceil((options.body.length + content.length) / 4);
+        estimate(options.body, content);
         return Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] });
       },
     });
     adjustments = rank.adjustments;
+    report.museRankBatches = [rank.metrics];
     const top = order().slice(0, 10);
     await runReplacementQueue({
       candidates: order,
       replenish: () => false,
       shouldStop: () => (confirmed >= 10 ? 'target' : null),
-      attempt: (r) => {
+      attempt: async (r) => {
         const attemptId = r.postingId;
         const outcome = data.outcomes[r.url];
         if (!['receipt', 'uncertain'].includes(outcome)) {
@@ -137,18 +155,19 @@ export async function replay(data = synthetic(), { assist = false, adaptive = fa
           });
           return;
         }
+        if (writing) await simulateWriting({ role: r, session, assist, record, estimate });
         const id = store.claim(run, r, 'simulation');
         store.transition(id, run, 'filling');
         store.transition(id, run, 'submit_started');
         if (outcome === 'uncertain') {
           store.transition(id, run, 'uncertain', { reason: 'simulated timeout' });
-          report.results.push({ attemptId, status: 'uncertain' });
+          report.results.push({ attemptId, status: 'uncertain', formReady: true });
           return;
         }
         store.transition(id, run, 'submitted', {
           receipt: { url: r.url, text: 'simulated', observedAt: data.clock },
         });
-        report.results.push({ attemptId, receiptId: id, status: 'submitted' });
+        report.results.push({ attemptId, receiptId: id, status: 'submitted', formReady: true });
         confirmed++;
       },
     });
@@ -156,6 +175,7 @@ export async function replay(data = synthetic(), { assist = false, adaptive = fa
     store.finishRun(run, 'simulation complete');
     return {
       simulation: true,
+      writing,
       adaptive,
       unique: funnel.unique,
       newBoards: Object.keys(funnel.byBoard).filter((key) => !history.funnel.byBoard[key]).length,
@@ -171,6 +191,9 @@ export async function replay(data = synthetic(), { assist = false, adaptive = fa
       rejected: funnel.rejected,
       estimatedWireTokens: estimatedTokens,
       rankStatus: rank.metrics.status,
+      rankSent: rank.metrics.sent ?? 0,
+      rankCacheHits: rank.metrics.cacheHits ?? 0,
+      estimatedWireTokensPerSimulatedReceipt: confirmed ? estimatedTokens / confirmed : null,
       ...summarizeBatch([report]),
     };
   } finally {
@@ -182,8 +205,14 @@ if (import.meta.main) {
   if (file === '--reports') console.log(JSON.stringify(summarizeBatch(rest.map(readJson))));
   else {
     const data =
-      file === '--reverse' ? synthetic({ reverse: true }) : file ? readJson(file) : synthetic();
+      file === '--forms'
+        ? synthetic()
+        : file === '--reverse'
+          ? synthetic({ reverse: true })
+          : file
+            ? readJson(file)
+            : synthetic();
     for (const options of [{}, { adaptive: true }, { adaptive: true, assist: true }])
-      console.log(JSON.stringify(await replay(data, options)));
+      console.log(JSON.stringify(await replay(data, { ...options, writing: file === '--forms' })));
   }
 }

@@ -19,6 +19,7 @@ const job = normalizePosting(board, raw),
   now = new Date('2026-12-25T01:00:00Z');
 test('120 hours inclusive, preserve stricter limits, refuse imprecise dates and conflicts', () => {
   requireFresh(job, config, now);
+  assert.throws(() => requireFresh({ ...job, publicationField: 'updated_at' }, config, now));
   assert.throws(() => requireFresh(job, config, new Date(+now + 1)));
   assert.throws(() =>
     requireFresh(
