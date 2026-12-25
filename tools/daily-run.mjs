@@ -499,9 +499,16 @@ try {
     const started = Date.now(),
       registry = readJson(runtime.config.paths.boards),
       facts = readJson(runtime.config.paths.facts);
+    const structuredBlockers = existsSync(join(runtime.root, 'blockers.json'))
+      ? readJson(join(runtime.root, 'blockers.json'))
+      : [];
     const discovered = await discoverDaily(store, runtime.config, registry, {
       facts,
       reviewedRetryPolicy: policy,
+      structuredBlockers,
+      adaptive: runtime.config.autonomous?.adaptiveDiscovery === true,
+      boardBudget: runtime.config.autonomous?.boardReadBudget ?? Infinity,
+      evidenceBudget: runtime.config.autonomous?.dateEvidenceReads ?? 8,
       onProgress: (p) => {
         report.discovery = p;
         checkpoint();
@@ -547,10 +554,7 @@ try {
           .applications.filter((a) => !approvedBlockedRetry(store, a, policy))
           .map((a) => a.url),
       ),
-      blockerIndex = buildBlockerIndex(store.ledgerRows(), runtime.config),
-      structuredBlockers = existsSync(join(runtime.root, 'blockers.json'))
-        ? readJson(join(runtime.root, 'blockers.json'))
-        : [];
+      blockerIndex = buildBlockerIndex(store.ledgerRows(), runtime.config);
     let researchBatches = 0;
     const companyCap = runtime.config.autonomous?.maxApplicationsPerCompanyPerDay ?? 2;
     // Employers whose ATS refused an application this run (for example a limit on

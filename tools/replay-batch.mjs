@@ -7,7 +7,7 @@ import { rankWithMuse, compareCandidates } from '../lib/muse-ranking.mjs';
 import { runReplacementQueue } from '../lib/replacement-queue.mjs';
 
 // Raw public feed snapshots only. Never load a runtime, policy, driver or database path.
-export function synthetic() {
+export function synthetic({ reverse = false } = {}) {
   const boards = Array.from({ length: 36 }, (_, i) => ({
     platform: 'greenhouse',
     slug: 'lab' + i,
@@ -50,7 +50,7 @@ export function synthetic() {
                   : 'receipt';
       }
       const productive = i % 2 === 0 || i > 20;
-      add(productive ? 'qualified' : 'reject', history ? 1 : 2);
+      add(productive !== (reverse && !history) ? 'qualified' : 'reject', history ? 1 : 2);
       if (!history && i % 5 === 0) add('stretch', 3);
       add(['stale', 'undated', 'reject'][i % 3], 4);
       return { board, body: { jobs } };
@@ -65,7 +65,7 @@ export function synthetic() {
     budget: 20,
   };
 }
-export async function replay(data = synthetic(), { assist = false } = {}) {
+export async function replay(data = synthetic(), { assist = false, adaptive = false } = {}) {
   const store = new EventStore(':memory:'),
     config = readJson(new URL('../campaign.config.json', import.meta.url));
   config.sourceFilter.maxPostingAgeDays = 5;
@@ -77,9 +77,11 @@ export async function replay(data = synthetic(), { assist = false } = {}) {
       const result = await discoverDaily(
         store,
         config,
-        { boards: rows.slice(0, budget).map((r) => r.board) },
+        { boards: rows.map((r) => r.board) },
         {
           now,
+          boardBudget: budget,
+          adaptive,
           fetcher: async (url) => {
             if (++reads > budget || !feeds.has(String(url))) throw Error('Unrecorded read');
             return Response.json(feeds.get(String(url)));
@@ -154,6 +156,9 @@ export async function replay(data = synthetic(), { assist = false } = {}) {
     store.finishRun(run, 'simulation complete');
     return {
       simulation: true,
+      adaptive,
+      unique: funnel.unique,
+      newBoards: Object.keys(funnel.byBoard).filter((key) => !history.funnel.byBoard[key]).length,
       historyReads: history.reads,
       reads,
       errors: errors.length + history.errors.length,
@@ -176,7 +181,9 @@ if (import.meta.main) {
   const [file, ...rest] = process.argv.slice(2);
   if (file === '--reports') console.log(JSON.stringify(summarizeBatch(rest.map(readJson))));
   else {
-    const data = file ? readJson(file) : synthetic();
-    for (const assist of [false, true]) console.log(JSON.stringify(await replay(data, { assist })));
+    const data =
+      file === '--reverse' ? synthetic({ reverse: true }) : file ? readJson(file) : synthetic();
+    for (const options of [{}, { adaptive: true }, { adaptive: true, assist: true }])
+      console.log(JSON.stringify(await replay(data, options)));
   }
 }
