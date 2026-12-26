@@ -65,6 +65,10 @@ test('only exact structured evidence can recover a date, including at final read
     for (const response of [
       page({ ...ld, datePosted: '2026-12-25' }),
       page({ ...ld, identifier: 2 }),
+      page({ ...ld, identifier: [id] }),
+      page({ ...ld, '@id': url + 'x' }),
+      page({ ...ld, url: 'https://example.org/' + id }),
+      page({ ...ld, mainEntity: ld }),
       page({ ...ld, hiringOrganization: { name: 'Other' } }),
       page([ld, ld]),
       page(ld, url + 'x'),
@@ -131,4 +135,48 @@ test('same history, equal budget, no lookahead at evaluation labels', async () =
   assert.equal(recovery.qualified, (await replay(reversed)).qualified);
   assert.deepEqual(recovery.topTen, base.topTen);
   assert.equal(adaptive.fallback, false);
+});
+
+test('accept exact nested JSON-LD and scoped microdata, reject competing timestamps', async (t) => {
+  const store = new EventStore(':memory:');
+  t.after(() => store.close());
+  const html =
+    '<link rel="canonical" href="' +
+    url +
+    '"><article itemscope itemtype="https://schema.org/JobPosting"><link itemprop="url" href="' +
+    url +
+    '"><time itemprop="datePosted" datetime="' +
+    ld.datePosted +
+    '"></time><div itemprop="identifier" itemscope><meta itemprop="value" content="' +
+    id +
+    '"></div><div itemprop="hiringOrganization" itemscope><span itemprop="name">Example</span></div></article>';
+  for (const [response, n] of [
+    [
+      page(
+        {
+          mainEntity: {
+            ...ld,
+            '@type': 'https://schema.org/JobPosting',
+            url: undefined,
+            '@id': url,
+          },
+        },
+        new URL(url).pathname,
+      ),
+      1,
+    ],
+    [new Response(html), 1],
+    [
+      new Response(
+        html.replace('</article>', '<meta itemprop="datePosted" content="2026-12-25"></article>'),
+      ),
+      0,
+    ],
+    [new Response(html.replace('>Example<', '>Other<')), 0],
+  ]) {
+    const result = await scan(store, {
+      fetcher: async (u) => (u === url ? response : Response.json([raw])),
+    });
+    assert.equal(result.candidates.length, n);
+  }
 });
