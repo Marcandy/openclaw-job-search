@@ -177,6 +177,7 @@ export async function replay(
       simulation: true,
       writing,
       adaptive,
+      fallback: funnel.fallback,
       unique: funnel.unique,
       newBoards: Object.keys(funnel.byBoard).filter((key) => !history.funnel.byBoard[key]).length,
       historyReads: history.reads,

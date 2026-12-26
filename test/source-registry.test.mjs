@@ -124,7 +124,11 @@ test('same history, equal budget, no lookahead at evaluation labels', async () =
   assert.equal(unlabeled.receipts, adaptive.receipts);
   assert.equal(unlabeled.qualified, 0);
   const reversed = synthetic({ reverse: true });
-  assert.ok(
-    (await replay(reversed, { adaptive: true })).qualified < (await replay(reversed)).qualified,
-  );
+  const recovery = await replay(reversed, { adaptive: true });
+  assert.equal(recovery.fallback, true);
+  assert.equal(recovery.reads, base.reads);
+  assert.equal(recovery.errors, 0);
+  assert.equal(recovery.qualified, (await replay(reversed)).qualified);
+  assert.deepEqual(recovery.topTen, base.topTen);
+  assert.equal(adaptive.fallback, false);
 });
