@@ -76,7 +76,7 @@ test('seven-day and three-company overrides are isolated and do not reapply stal
     cities: ['chicago', 'philadelphia'],
     skipCompanyProfile: true,
   });
-  assert.equal(batch.sourceFilter.maxPostingAgeDays, 7);
+  assert.equal(batch.sourceFilter.maxPostingAgeDays, 5);
   assert.equal(batch.sourceFilter.allowVerifiedActiveOlderPostings, false);
   assert.equal(batch.autonomous.maxApplicationsPerCompanyPerDay, 3);
   assert.equal(batch.profiles, undefined);

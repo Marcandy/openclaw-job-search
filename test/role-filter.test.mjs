@@ -52,6 +52,7 @@ function goodRole(overrides = {}) {
     description: 'We are looking for an engineer with 2+ years of experience in React and Node.js.',
     salaryMin: 110000,
     salaryMax: 145000,
+    dateEvidence: 'publication',
     postedDate: new Date(Date.now() - 2 * 86_400_000).toISOString(),
     fitScore: 40,
     companyProfile: {
@@ -356,53 +357,20 @@ test('an irrelevant role cannot reach any bucket', () => {
 // Freshness: an undated posting must not slip past the age rule.
 // ---------------------------------------------------------------------------
 
-test('a posting with no date is capped at backup rather than skipping the age check', () => {
-  const r = checkSource({ url: 'https://jobs.ashbyhq.com/acme/1', postedDate: null }, config);
-  assert.equal(r.ok, true);
-  assert.equal(r.capBucket, 'backup');
-  assert.match(r.uncertainty, /freshness is unverified/);
-});
-
-test('an unparseable date is treated as missing, not as year zero', () => {
-  const r = checkSource(
-    { url: 'https://jobs.ashbyhq.com/acme/1', postedDate: 'sometime last month' },
-    config,
-  );
-  assert.equal(r.ok, true, 'must not be rejected as impossibly old');
-  assert.equal(r.capBucket, 'backup');
-});
-
-test('an undated role lands in backup even when its company is primary-eligible', () => {
-  const pool = buildPool([goodRole({ postedDate: null })], config);
-  assert.equal(pool.byCity.newark.primary.length, 0);
-  assert.equal(pool.byCity.newark.backup.length, 1);
-});
-
-test('a same-day active confirmation rescues an undated posting', () => {
-  // Rippling and many Lever boards never publish a posting date, so demoting them
-  // would penalize the ATS rather than the role.
-  const today = campaignToday(config);
-  const r = checkSource(
-    { url: 'https://ats.rippling.com/acme/jobs/1', postedDate: null, verifiedActiveOn: today },
-    config,
-  );
-  assert.equal(r.ok, true);
-  assert.equal(r.capBucket, null, 'a confirmed-open posting must not be capped');
-  assert.match(r.ageNote, /confirmed active on/);
-
-  const pool = buildPool([goodRole({ postedDate: null, verifiedActiveOn: today })], config);
-  assert.equal(pool.byCity.newark.primary.length, 1, 'and it should reach primary');
-});
-
-test('a stale active confirmation does not rescue an undated posting', () => {
-  const r = checkSource(
-    { url: 'https://ats.rippling.com/acme/1', postedDate: null, verifiedActiveOn: '2026-01-01' },
-    config,
-  );
-  assert.equal(r.capBucket, 'backup');
-  assert.match(r.uncertainty, /is not today/);
-});
-
+for (const [label, postedDate, verifiedActiveOn] of [
+  ['missing', null],
+  ['malformed', 'sometime last month'],
+  ['verified today', null, campaignToday(config)],
+  ['previously active', null, '2026-01-01'],
+]) {
+  test('reject unverifiable publication even in backup: ' + label, () => {
+    const role = goodRole({ postedDate, verifiedActiveOn });
+    assert.equal(checkSource(role, config).ageReason, 'missing_or_invalid_date');
+    const pool = buildPool([role], config);
+    assert.equal(pool.byCity.newark.primary.length, 0);
+    assert.equal(pool.byCity.newark.backup.length, 0);
+  });
+}
 test('a same-day confirmation cannot rescue a posting that is provably too old', () => {
   const old = new Date(Date.now() - 60 * 86_400_000).toISOString();
   const r = checkSource(
@@ -1383,13 +1351,14 @@ test('aggregator application pages are rejected', () => {
     'https://www.ziprecruiter.com/c/x/Job/y',
   ]) {
     assert.equal(
-      checkSource({ url, source: 'aggregator' }, config).ok,
+      checkSource({ ...goodRole(), url, source: 'aggregator' }, config).ok,
       false,
       `${url} should be rejected`,
     );
   }
   assert.equal(
-    checkSource({ url: 'https://jobs.ashbyhq.com/acme/1', source: 'Ashby' }, config).ok,
+    checkSource({ ...goodRole(), url: 'https://jobs.ashbyhq.com/acme/1', source: 'Ashby' }, config)
+      .ok,
     true,
   );
 });
@@ -1404,15 +1373,21 @@ test('2026-08-19 regression: third-party marketplaces are not valid destinations
     'https://www.themuse.com/jobs/acme/engineer',
   ]) {
     assert.equal(
-      checkSource({ url, source: 'marketplace' }, config).ok,
+      checkSource({ ...goodRole(), url, source: 'marketplace' }, config).ok,
       false,
       `${url} should be rejected`,
     );
   }
   // A real ATS is still fine.
-  assert.equal(checkSource({ url: 'https://jobs.ashbyhq.com/acme/1' }, config).ok, true);
   assert.equal(
-    checkSource({ url: 'https://careers-berkley.icims.com/jobs/14288/x/job' }, config).ok,
+    checkSource({ ...goodRole(), url: 'https://jobs.ashbyhq.com/acme/1' }, config).ok,
+    true,
+  );
+  assert.equal(
+    checkSource(
+      { ...goodRole(), url: 'https://careers-berkley.icims.com/jobs/14288/x/job' },
+      config,
+    ).ok,
     true,
   );
 });
@@ -1420,19 +1395,25 @@ test('2026-08-19 regression: third-party marketplaces are not valid destinations
 test('stale postings beyond the maximum age are rejected', () => {
   const old = new Date(Date.now() - 60 * 86_400_000).toISOString();
   assert.equal(
-    checkSource({ url: 'https://jobs.ashbyhq.com/acme/1', postedDate: old }, config).ok,
+    checkSource({ ...goodRole(), url: 'https://jobs.ashbyhq.com/acme/1', postedDate: old }, config)
+      .ok,
     false,
   );
 });
 
 test('staffing intermediaries and contract-only listings are rejected', () => {
   assert.equal(
-    checkSource({ url: 'https://jobs.ashbyhq.com/acme/1', isStaffingIntermediary: true }, config)
-      .ok,
+    checkSource(
+      { ...goodRole(), url: 'https://jobs.ashbyhq.com/acme/1', isStaffingIntermediary: true },
+      config,
+    ).ok,
     false,
   );
   assert.equal(
-    checkSource({ url: 'https://jobs.ashbyhq.com/acme/1', employmentType: 'Contract' }, config).ok,
+    checkSource(
+      { ...goodRole(), url: 'https://jobs.ashbyhq.com/acme/1', employmentType: 'Contract' },
+      config,
+    ).ok,
     false,
   );
 });

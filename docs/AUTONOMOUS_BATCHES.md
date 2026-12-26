@@ -10,7 +10,7 @@ The native OpenClaw controller already submits routine applications under the us
 node tools/start-application-batch.mjs `
   --target-total 15 `
   --completed-receipts C:\private\completed-receipts.json `
-  --max-posting-age-days 7 `
+  --max-posting-age-days 5 `
   --max-per-company 3 `
   --cities chicago,philadelphia `
   --answer-context-file C:\private\approved-answer-context.json `
@@ -18,7 +18,7 @@ node tools/start-application-batch.mjs `
   --instruction-file C:\private\user-request.txt
 ```
 
-This is a real launcher, not a preview. Run it only after the user has authorized this campaign and the operator has reviewed the private inputs. All selected cities must already be authorized. The batch gets its own dated config and policy; the standing twelve/day policy and ordinary search settings are not changed. A bounded posting-age override also disables the unlimited verified-active older-posting exception. The launcher keeps the title, compensation, eligibility, unknown-answer, and duplicate filters. It keeps the company-profile filter by default. A completed target creates no zero-cap policy or scheduler job. Over-completed or malformed totals fail validation.
+This is a real launcher, not a preview. Run it only after the user has authorized this campaign and the operator has reviewed the private inputs. All selected cities must already be authorized. The batch gets its own dated config and policy; the standing twelve/day policy and ordinary search settings are not changed. Every launch requires an official publication instant within 120 hours. A shorter configured window still applies. The launcher keeps the title, compensation, eligibility, unknown-answer, and duplicate filters. It keeps the company-profile filter by default. A completed target creates no zero-cap policy or scheduler job. Over-completed or malformed totals fail validation.
 
 Only confirmed receipts count toward `--target-total`. An uncertain delivery still consumes global capacity and must not be automatically retried or relabeled successful. The dated batch grant expires at the campaign timezone's midnight. A shortfall, time limit or exhausted pool is not proof that the total was completed.
 

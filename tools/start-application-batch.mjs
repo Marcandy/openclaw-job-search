@@ -38,8 +38,7 @@ if (!cli || !instructionPath || (targetTotal != null && !receiptsPath))
   throw Error(
     'Use --count 1..50 OR --target-total 1..50 --completed-receipts <packet.json>, plus --cli and --instruction-file',
   );
-if (args.includes('--allow-verified-open-older') && maxPostingAgeDays != null)
-  throw Error('A bounded posting age cannot be combined with verified-open older postings');
+if (args.includes('--allow-verified-open-older')) throw Error('Older postings are disabled');
 const instruction = readFileSync(instructionPath, 'utf8').trim();
 if (!instruction) throw Error('An explicit user instruction is required');
 const runtime = loadRuntime();
@@ -61,8 +60,7 @@ const batchConfig = applyBatchOverrides(runtime.config, {
   cities: cities ? allowedCityIds : null,
   skipCompanyProfile,
 });
-if (args.includes('--allow-verified-open-older'))
-  batchConfig.sourceFilter.allowVerifiedActiveOlderPostings = true;
+
 if (count === 0) {
   console.log(
     JSON.stringify({
@@ -84,14 +82,8 @@ try {
 }
 const id = randomUUID(),
   directory = join(runtime.root, 'batches', initial.day, id);
-let batchRuntime = runtime;
-if (
-  args.includes('--allow-verified-open-older') ||
-  maxPostingAgeDays != null ||
-  maxPerCompany != null ||
-  skipCompanyProfile ||
-  cities
-) {
+let batchRuntime;
+{
   const configPath = join(directory, 'config.json');
   atomicJson(configPath, batchConfig);
   batchRuntime = loadRuntime({

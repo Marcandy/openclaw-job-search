@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import {
   checkTitle,
+  checkSource,
   checkRoleRelevance,
   checkLocation,
   normalizeCompany,
@@ -275,6 +276,8 @@ for (const cityId of cityIds) {
   for (const lead of bucket.leads ?? []) {
     const reasons = [];
 
+    const source = checkSource(lead, config);
+    if (!source.ok) reasons.push(source.ageReason ?? 'source');
     const loc = checkLocation({ location: lead.location }, city);
     if (!loc.ok) reasons.push(`location: ${loc.reason}`);
 

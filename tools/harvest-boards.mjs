@@ -12,7 +12,8 @@
  */
 import { readFileSync, copyFileSync } from 'node:fs';
 import { loadRuntime, readJson, atomicJson } from '../lib/runtime.mjs';
-import { fetchBoard } from '../lib/board-discovery.mjs';
+import { checkActivePosting } from '../lib/daily-discovery.mjs';
+import { exactRequisition, fetchBoard } from '../lib/board-discovery.mjs';
 import { verifyBoardHints } from '../lib/board-identity.mjs';
 import { employerDomains } from '../lib/company-identity.mjs';
 import { postingLocation } from '../lib/daily-discovery.mjs';
@@ -105,6 +106,8 @@ export async function harvestBoards(
       const jobs = await fetchBoard(board, fetcher);
       const matching = jobs.filter(
         (job) =>
+          exactRequisition(job) &&
+          checkActivePosting(job, config, now).ok &&
           checkTitle(job.title, config).ok &&
           config.cities.some((city) => postingLocation(job, city)),
       );

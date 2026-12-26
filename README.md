@@ -337,20 +337,13 @@ node tools/list-blockers.mjs --json
 
 To deliberately retry one, set `retryKnownBlocker: true` on that candidate.
 
-### Undated postings
+### Publication evidence
 
-Rippling and many Lever boards never publish a posting date, so the freshness rule has
-nothing to check. Demoting those roles would penalize the employer's ATS rather than
-the role. An undated posting is capped at **backup** unless the researcher supplies:
-
-```jsonc
-"verifiedActiveOn": "2026-08-16"   // must equal the campaign date
-```
-
-That is an assertion the posting was opened and confirmed live today — which the spec
-already requires — and it is the fact the posted-date rule is a proxy for. A stale
-confirmation does not count, and an explicitly dated posting older than 30 days still
-fails outright regardless of confirmation.
+Discovery and submission require an official publication instant at most 120 hours old.
+A stricter campaign limit still applies. The controller rejects missing, future or
+conflicting evidence even when the listing is active. It can recover a missing date
+from structured data on the exact official requisition. See the [offline replay
+guide](docs/OFFLINE_REPLAY.md) for coverage, measurement and rollback.
 
 ### Per-city overrides
 

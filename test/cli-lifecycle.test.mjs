@@ -39,6 +39,7 @@ test('fresh runtime completes research, payload approval and diagnostics from a 
         url: `https://job-boards.greenhouse.io/example/jobs/${c.id}-${i}`,
         source: 'greenhouse',
         salaryMax: 150000,
+        dateEvidence: 'publication',
         postedDate: new Date().toISOString(),
         companyProfile: {
           headcount: 100,

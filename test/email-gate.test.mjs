@@ -1,3 +1,4 @@
+import { checkSource } from '../lib/role-filter.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
@@ -181,24 +182,35 @@ test('no wait budget skips the alert and stops at once', async () => {
   assert.equal(notified, false);
 });
 
-test('final code click revalidates authority and never sends when approval expired', async () => {
-  const phases = [];
-  await withGatedForm(
-    (context) => ({
-      beforeSubmit: (d, phase) => {
-        phases.push(phase);
-        if (phase === 'verification_code') throw Error('Authorization expired');
+for (const kind of ['authorization', 'publication'])
+  test('final code click revalidates ' + kind + ' and never sends after expiry', async () => {
+    const phases = [];
+    const now = new Date('2026-12-25T00:00:00Z');
+    await withGatedForm(
+      (context) => ({
+        beforeSubmit: (d, phase) => {
+          phases.push(phase);
+          if (kind === 'authorization' && phase === 'verification_code')
+            throw Error('Authorization expired');
+          const source = checkSource(
+            { url: d.url, dateEvidence: 'publication', postedDate: '2026-12-20T00:00:00Z' },
+            { sourceFilter: {} },
+            new Date(+now + Number(phase === 'verification_code')),
+          );
+          if (!source.ok)
+            throw Object.assign(Error('Posting expired'), { ageReason: source.ageReason });
+        },
+        codeEntry: { waitMs: () => 3000, notify: () => typeCode(context, 'CORRECT1') },
+      }),
+      async (driver) => {
+        await assert.rejects(driver.submit(destination), (error) => {
+          assert.match(error.message, /expired/);
+          if (kind === 'publication') assert.equal(error.ageReason, 'stale_date');
+          assert.equal(error.evidence.verificationCodeWait.submitClicked, false);
+          assert.equal(error.rejectedBeforeDelivery, true);
+          return true;
+        });
       },
-      codeEntry: { waitMs: () => 3000, notify: () => typeCode(context, 'CORRECT1') },
-    }),
-    async (driver) => {
-      await assert.rejects(driver.submit(destination), (error) => {
-        assert.match(error.message, /expired/);
-        assert.equal(error.evidence.verificationCodeWait.submitClicked, false);
-        assert.equal(error.rejectedBeforeDelivery, true);
-        return true;
-      });
-    },
-  );
-  assert.deepEqual(phases, ['initial_submit', 'verification_code']);
-});
+    );
+    assert.deepEqual(phases, ['initial_submit', 'verification_code']);
+  });

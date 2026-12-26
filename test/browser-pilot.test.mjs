@@ -50,7 +50,7 @@ test('ten synthetic Greenhouse forms retain answers, decline opt-ins, attach imm
       );
       const after = await d.inspect();
       assert.equal(after.questions.length, 3);
-      const receipt = await d.submit(destination);
+      const receipt = await d.submit(destination, () => {});
       assert.match(receipt.text, /Thank you/);
       await d.closePosting();
     }

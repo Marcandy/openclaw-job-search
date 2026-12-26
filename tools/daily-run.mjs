@@ -8,7 +8,7 @@ import { approvedBlockedRetry } from '../lib/reviewed-retry.mjs';
 import { discoverEmployerDomains, hasPinnedEmployerBoard } from '../lib/board-identity.mjs';
 import { companyIdentity } from '../lib/company-identity.mjs';
 import { rememberedPreflightFailure, rememberPreflightFailure } from '../lib/preflight-memory.mjs';
-import { readOfficialPosting } from '../lib/official-posting.mjs';
+import { requireFresh, readBoundPosting } from '../lib/official-posting.mjs';
 import { campaignDeadline, requireTime, batchProgress } from '../lib/run-budget.mjs';
 import { qualifyRole, checkActualLocation } from '../lib/role-qualification.mjs';
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
@@ -42,7 +42,6 @@ import {
 } from '../lib/daily-policy.mjs';
 import {
   discoverDaily,
-  checkActivePosting,
   postingLocation,
   profileCurrent,
   rankResearchTargets,
@@ -92,7 +91,15 @@ if (option('--policy-hash') && option('--policy-hash') !== policy.hash) {
 const initial = dailyUsage(store, policy.timezone),
   dayDir = join(runtime.root, 'daily', initial.day);
 mkdirSync(dayDir, { recursive: true });
+import { usageRecord, summarizeBatch } from '../lib/batch-metrics.mjs';
+import { randomUUID as traceId } from 'node:crypto';
+const record = (call) => {
+  report.calls.push(call);
+  checkpoint();
+};
 const report = {
+  batchId: option('--batch-id') ?? policy.batch?.id ?? initial.day,
+  calls: [],
   day: initial.day,
   target: policy.dailyLimit,
   startedAt: new Date().toISOString(),
@@ -109,6 +116,7 @@ function checkpoint() {
     report.results,
     policy.batch?.maxAdditionalDeliveries ?? policy.dailyLimit,
   );
+  report.metrics = summarizeBatch([report]);
   report.updatedAt = new Date().toISOString();
   atomicJson(reportPath, report);
   atomicJson(join(dayDir, 'report.json'), report);
@@ -156,65 +164,90 @@ function samePosting(actual, d) {
 const MODEL_RETRY_DELAYS = [0, 30000, 45000];
 async function askOpenClaw(
   messageFile,
-  { sessionKey, timeoutSeconds, label, model = policy.researchModel },
+  { sessionKey, timeoutSeconds, label, attempt, model = policy.researchModel },
 ) {
-  const result = await new Promise((resolve, reject) => {
-    const child = spawn(
-      process.execPath,
-      [
-        policy.openclawCli,
-        'agent',
-        '--agent',
-        'main',
-        '--session-key',
-        sessionKey,
-        '--model',
+  const start = Date.now();
+  let usage,
+    status = 'failed';
+  try {
+    const result = await new Promise((resolve, reject) => {
+      const child = spawn(
+        process.execPath,
+        [
+          policy.openclawCli,
+          'agent',
+          '--agent',
+          'main',
+          '--session-key',
+          sessionKey,
+          '--model',
+          model,
+          '--thinking',
+          'low',
+          '--message-file',
+          messageFile,
+          '--timeout',
+          String(timeoutSeconds),
+          '--json',
+        ],
+        { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] },
+      );
+      let out = '',
+        err = '';
+      const timer = setTimeout(
+        () => {
+          child.kill();
+          reject(Error(`OpenClaw ${label} timeout`));
+        },
+        (timeoutSeconds + 100) * 1000,
+      );
+      child.stdout.on('data', (b) => {
+        out += b;
+        if (out.length > 8000000) child.kill();
+      });
+      child.stderr.on('data', (b) => {
+        err = (err + b).slice(-5000);
+      });
+      child.on('error', (e) => {
+        clearTimeout(timer);
+        reject(e);
+      });
+      child.on('exit', (code) => {
+        clearTimeout(timer);
+        if (code) reject(Error(`OpenClaw ${label} failed: ` + err));
+        else resolve(out);
+      });
+    });
+    const envelope = JSON.parse(result);
+    const meta = (envelope.result ?? envelope).meta?.agentMeta;
+    usage = meta?.usage ?? (envelope.result ?? envelope).usage;
+    status = 'ok';
+    atomicJson(join(dayDir, `${label}-response-${Date.now()}.json`), envelope);
+    return (envelope.result?.payloads ?? envelope.payloads ?? [])
+      .map((p) => p.text ?? '')
+      .join('\n');
+  } finally {
+    record(
+      usageRecord({
+        provider: 'openclaw',
         model,
-        '--thinking',
-        'low',
-        '--message-file',
-        messageFile,
-        '--timeout',
-        String(timeoutSeconds),
-        '--json',
-      ],
-      { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] },
+        stage: label,
+        attempt: attempt + 1,
+        status,
+        elapsedMs: Date.now() - start,
+        usage,
+      }),
     );
-    let out = '',
-      err = '';
-    const timer = setTimeout(
-      () => {
-        child.kill();
-        reject(Error(`OpenClaw ${label} timeout`));
-      },
-      (timeoutSeconds + 100) * 1000,
-    );
-    child.stdout.on('data', (b) => {
-      out += b;
-      if (out.length > 8000000) child.kill();
-    });
-    child.stderr.on('data', (b) => {
-      err = (err + b).slice(-5000);
-    });
-    child.on('error', (e) => {
-      clearTimeout(timer);
-      reject(e);
-    });
-    child.on('exit', (code) => {
-      clearTimeout(timer);
-      if (code) reject(Error(`OpenClaw ${label} failed: ` + err));
-      else resolve(out);
-    });
-  });
-  const envelope = JSON.parse(result);
-  atomicJson(join(dayDir, `${label}-response-${Date.now()}.json`), envelope);
-  return (envelope.result?.payloads ?? envelope.payloads ?? []).map((p) => p.text ?? '').join('\n');
+  }
 }
 
 // Required questions the routine rules left open get one model turn. Only
 // validated answers are used; everything else stays blocked.
 import { compareCandidates, rankMode, rankWithMuse } from '../lib/muse-ranking.mjs';
+import { museSession } from '../lib/muse-session.mjs';
+import { prohibitsApplicationAI } from '../lib/question-semantics.mjs';
 import { suggestMuse } from '../lib/muse-provider.mjs';
+const session = museSession(store, policy);
 const museKey = process.env.MODEL_API_KEY;
 delete process.env.MODEL_API_KEY;
 const resumeTexts = new Map();
@@ -223,7 +256,12 @@ const approvedAnswerContext = policy.answerContextPath
   : { version: 1, entries: [] };
 async function modelAssist(plan, questions, role, facts) {
   let eligible = actionableQuestions(plan.blocked, questions);
-  if (!policy.modelAnswers?.enabled) return null;
+  if (
+    policy.modelAnswers?.enabled !== true ||
+    prohibitsApplicationAI(role.description) ||
+    questions.some((q) => prohibitsApplicationAI(q.label))
+  )
+    return null;
   if (!eligible.length) return { skipped: 'unresolvable_required_control' };
   if (!resumeTexts.has(role.resumePath)) {
     const { pages } = await extractPdf(readFileSync(role.resumePath));
@@ -234,7 +272,13 @@ async function modelAssist(plan, questions, role, facts) {
   const answerContext = contextForRole(approvedAnswerContext, role, policy);
   const mode =
     policy.modelAnswers.museMode === process.env.MUSE_MODE ? process.env.MUSE_MODE : 'off';
-  const { selected, metrics } = await suggestMuse(eligible, answerContext, { mode, key: museKey });
+  const { selected, metrics } = await suggestMuse(eligible, answerContext, {
+    mode,
+    key: museKey,
+    session,
+    scope: digest([role.url, role.resumePath, answerContext]),
+    record,
+  });
   eligible = eligible.filter((q) => !selected.some((a) => a.key === q.key));
   const validation = { accepted: [...selected], rejected: [] };
   if (eligible.length) {
@@ -247,6 +291,7 @@ async function modelAssist(plan, questions, role, facts) {
       await retryTransient(
         (attempt) =>
           askOpenClaw(request, {
+            attempt,
             sessionKey: `daily-form-answers-${applicationId(role.url)}-${attempt}`,
             timeoutSeconds: 120,
             label: 'form-answers',
@@ -274,6 +319,7 @@ async function modelAssist(plan, questions, role, facts) {
         await retryTransient(
           (attempt) =>
             askOpenClaw(reviewFile, {
+              attempt,
               sessionKey: `daily-form-review-${applicationId(role.url)}-${attempt}`,
               timeoutSeconds: 120,
               label: 'form-answer-review',
@@ -361,6 +407,7 @@ async function researchRound(companies, retryNote) {
     (attempt) => {
       report.employerResearchCalls++;
       return askOpenClaw(request, {
+        attempt,
         sessionKey: `daily-company-research-${initial.day}-${Date.now()}-${attempt}`,
         timeoutSeconds: 900,
         label: 'research',
@@ -465,9 +512,16 @@ try {
     const started = Date.now(),
       registry = readJson(runtime.config.paths.boards),
       facts = readJson(runtime.config.paths.facts);
+    const structuredBlockers = existsSync(join(runtime.root, 'blockers.json'))
+      ? readJson(join(runtime.root, 'blockers.json'))
+      : [];
     const discovered = await discoverDaily(store, runtime.config, registry, {
       facts,
       reviewedRetryPolicy: policy,
+      structuredBlockers,
+      adaptive: runtime.config.autonomous?.adaptiveDiscovery === true,
+      boardBudget: runtime.config.autonomous?.boardReadBudget ?? Infinity,
+      evidenceBudget: runtime.config.autonomous?.dateEvidenceReads ?? 8,
       onProgress: (p) => {
         report.discovery = p;
         checkpoint();
@@ -513,10 +567,7 @@ try {
           .applications.filter((a) => !approvedBlockedRetry(store, a, policy))
           .map((a) => a.url),
       ),
-      blockerIndex = buildBlockerIndex(store.ledgerRows(), runtime.config),
-      structuredBlockers = existsSync(join(runtime.root, 'blockers.json'))
-        ? readJson(join(runtime.root, 'blockers.json'))
-        : [];
+      blockerIndex = buildBlockerIndex(store.ledgerRows(), runtime.config);
     let researchBatches = 0;
     const companyCap = runtime.config.autonomous?.maxApplicationsPerCompanyPerDay ?? 2;
     // Employers whose ATS refused an application this run (for example a limit on
@@ -524,6 +575,8 @@ try {
     const refusedEmployers = new Set();
     let adjustments = new Map();
     function poolExclusion(r, admitCompany) {
+      const source = checkSource(r, runtime.config);
+      if (!source.ok) return source.ageReason ?? 'source';
       if (!policy.allowedCityIds.includes(r.cityId)) return 'outside_allowed_cities';
       if (!reviewedScopeAllows(r, policy)) return 'outside_reviewed_batch_scope';
       if (store.get(applicationId(r.url)) && !approvedBlockedRetry(store, r, policy))
@@ -697,11 +750,18 @@ try {
     const authorizationDeadline = campaignDeadline(policy);
     // A sparse initial queue need not spend (or forfeit) the run's single request.
     async function prioritize(pending) {
-      if (report.museRanking?.attempts || Date.now() + 98000 >= authorizationDeadline) return;
+      if (Date.now() + 98000 >= authorizationDeadline) return;
       reverify();
-      const priority = await rankWithMuse(pending, { mode: rankMode(policy), key: museKey });
-      adjustments = priority.adjustments;
-      report.museRanking = priority.metrics;
+      const priority = await rankWithMuse(pending, {
+        mode: rankMode(policy),
+        key: museKey,
+        session,
+        record,
+      });
+      for (const [url, adjustment] of priority.adjustments) adjustments.set(url, adjustment);
+      (report.museRankBatches ??= []).push(priority.metrics);
+      if (!report.museRanking?.attempts || priority.metrics.attempts)
+        report.museRanking = priority.metrics;
       pending.sort((a, b) => compareCandidates(a, b, adjustments));
     }
     report.status = args.includes('--preflight-only') ? 'preflight' : 'applying';
@@ -730,19 +790,17 @@ try {
       authorizationDeadline,
       traceFailures: true,
       postingReader: async (destination) => {
-        const posting = await readOfficialPosting(destination);
-        const source = checkActivePosting(posting, runtime.config);
-        if (!source.ok) throw Object.assign(Error(source.reason), { ageReason: source.ageReason });
+        const posting = await readBoundPosting(destination, runtime.config);
         const city = runtime.config.cities.find((c) => c.id === destination.cityId);
         if (!city || !postingLocation(posting, city))
           throw Error('Official posting location changed');
         return posting;
       },
-      beforeSubmit: () => {
+      beforeSubmit: async (destination, phase) => {
         requireTime(authorizationDeadline);
         reverify();
         if (!finalAuthorization) throw Error('No current destination authorization');
-        finalAuthorization();
+        await finalAuthorization(destination, phase);
       },
       progress: (current) => {
         report.current = current;
@@ -783,7 +841,8 @@ try {
       attempt: async (role) => {
         const attemptStarted = performance.now();
         const resultStart = report.results.length;
-        let attemptSucceeded = false;
+        let attemptSucceeded = false,
+          formReady = false;
         let id,
           modelAnswers,
           startedSubmit = false,
@@ -822,6 +881,7 @@ try {
           );
           if (plan.blocked.length) {
             try {
+              requireFresh(role, runtime.config);
               modelAnswers = await modelAssist(plan, live.questions, role, facts);
             } catch (error) {
               modelAnswers = { error: error.message };
@@ -831,6 +891,7 @@ try {
             throw Object.assign(Error('Required fields blocked: ' + JSON.stringify(plan.blocked)), {
               blocked: plan.blocked,
             });
+          formReady = true;
           if (args.includes('--preflight-only')) {
             attemptSucceeded = true;
             report.results.push({
@@ -881,7 +942,17 @@ try {
           );
           store.transition(id, runId, 'filling');
           filled = answerQuestions(live.questions, d, plan.facts).answers;
-          finalAuthorization = () => {
+          finalAuthorization = async (destination, phase) => {
+            if (destination !== d) throw Error('Destination changed');
+            const currentPosting = await readBoundPosting(role, runtime.config);
+            const destinationCity = runtime.config.cities.find((c) => c.id === role.cityId);
+            if (
+              !destinationCity ||
+              !postingLocation(currentPosting, destinationCity) ||
+              digest(currentPosting.compensation) !== digest(role.compensation)
+            )
+              throw Error('Posting location or compensation changed');
+            reverify();
             verifyManifestAuthorization(state, subRuntime);
             const current = store.get(id);
             if (
@@ -892,6 +963,13 @@ try {
               throw Error('Destination claim changed before final submit');
             const usage = dailyUsage(store, policy.timezone);
             if (usage.occupied > policy.dailyLimit) throw Error('Daily capacity exceeded');
+            requireFresh(role, runtime.config);
+            if (phase === 'initial_submit') {
+              beginDailySubmit(store, id, runId, policy);
+              startedSubmit = true;
+            } else if (!startedSubmit || phase !== 'verification_code')
+              throw Error('Unexpected submit phase');
+            requireFresh(role, runtime.config);
           };
           await driver.fill(d, filled, readFileSync(d.resumePath));
           const final = await driver.inspect(d),
@@ -908,8 +986,7 @@ try {
             throw Error('Live form changed after filling');
           reverify();
           verifyManifestAuthorization(state, subRuntime);
-          beginDailySubmit(store, id, runId, policy);
-          startedSubmit = true;
+          requireFresh(role, runtime.config);
           const receipt = await driver.submit(d);
           store.transition(id, runId, 'submitted', {
             receipt,
@@ -922,6 +999,7 @@ try {
             title: role.title,
             url: role.url,
             status: 'submitted',
+            receiptId: id,
             receiptPath: receipt.screenshotPath,
             modelAnswers,
           });
@@ -938,7 +1016,7 @@ try {
               reason: e.message,
               evidence: e.evidence,
             });
-            if (startedSubmit && e.rejectedBeforeDelivery)
+            if (startedSubmit && !e.ageReason && e.rejectedBeforeDelivery)
               store.transition(id, runId, 'blocked', {
                 reason: 'Verified pre-delivery block; release slot and select another role',
                 reconciliationReason: e.message,
@@ -947,7 +1025,12 @@ try {
           }
           // Stopped at the emailed-code gate and verified as not sent: list it
           // with the filled answers so the applicant can finish it by hand.
-          if (startedSubmit && e.rejectedBeforeDelivery && e.evidence?.deliveryGate) {
+          if (
+            startedSubmit &&
+            !e.ageReason &&
+            e.rejectedBeforeDelivery &&
+            e.evidence?.deliveryGate
+          ) {
             try {
               recordManualCompletion(
                 runtime.root,
@@ -983,6 +1066,8 @@ try {
           finalAuthorization = null;
           if (report.results.length > resultStart) {
             Object.assign(report.results.at(-1), {
+              attemptId: traceId(),
+              formReady,
               elapsedMs: Math.round(performance.now() - attemptStarted),
               localScore: role.score,
               museAdjustment: adjustments.get(role.url) ?? 0,
@@ -1038,6 +1123,8 @@ try {
         status: report.status,
         target: policy.dailyLimit,
         ...report.final,
+        batchId: report.batchId,
+        metrics: report.metrics,
         reportPath,
         batchProgress: report.batchProgress,
         stopReason: report.stopReason,

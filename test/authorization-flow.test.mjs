@@ -275,6 +275,7 @@ function smokeCandidates(dir) {
     description: '2+ years of experience with React and Node.js.',
     salaryMin: 110000,
     salaryMax: 150000,
+    dateEvidence: 'publication',
     postedDate: new Date(Date.now() - 2 * 86_400_000).toISOString(),
     fitScore: 50,
     companyProfile: {

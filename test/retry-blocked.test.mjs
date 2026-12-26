@@ -87,6 +87,8 @@ const CANDIDATE = {
   salaryMin: 145000,
   salaryMax: 170000,
   verifiedActiveOn: null,
+  postedDate: new Date().toISOString(),
+  dateEvidence: 'publication',
   companyProfile: {
     headcount: 234,
     isHouseholdName: false,
