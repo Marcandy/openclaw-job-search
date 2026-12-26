@@ -203,8 +203,10 @@ export async function replay(
 }
 if (import.meta.main) {
   const [file, ...rest] = process.argv.slice(2);
-  if (file === '--reports') console.log(JSON.stringify(summarizeBatch(rest.map(readJson))));
-  else {
+  if (file === '--reports') {
+    const external = rest[0] === '--usage' ? readJson(rest.splice(0, 2)[1]) : undefined;
+    console.log(JSON.stringify(summarizeBatch(rest.map(readJson), external)));
+  } else {
     const data =
       file === '--forms'
         ? synthetic()

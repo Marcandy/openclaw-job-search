@@ -61,3 +61,72 @@ test('frozen replay exercises screening, fake delivery holds and provider withou
   assert.equal(assisted.totalTokensPerReceipt, null);
   assert.ok(result.receipts > 0);
 });
+
+test('scope complete orchestration and external usage to all terminal launches', () => {
+  const report = {
+    batchId: 'a',
+    runId: 'r',
+    status: 'quota_met',
+    calls: [
+      usageRecord({
+        id: '1',
+        provider: 'muse',
+        usage: { prompt_tokens: 7, completion_tokens: 3, cost_usd: 0.01 },
+      }),
+    ],
+    results: [{ status: 'submitted', receiptId: 'one' }],
+  };
+  const second = { ...report, runId: 'r2', calls: [], results: [] };
+  const assistant = {
+    id: '1',
+    runId: 'r2',
+    model: 'test',
+    provider: 'assistant',
+    stage: 'planning',
+    status: 'ok',
+    attempt: 1,
+    usage: {
+      input_tokens: 30,
+      output_tokens: 5,
+      input_tokens_details: { cached_tokens: 8 },
+      cost_usd: 0.02,
+    },
+  };
+  const external = {
+    version: 1,
+    batchId: 'a',
+    runIds: ['r', 'r2'],
+    complete: true,
+    calls: [assistant, assistant],
+  };
+  const aggregate = (x = external, r = report) => summarizeBatch([r, second], x);
+  assert.equal(aggregate().totalTokensPerReceipt, 45);
+  assert.equal(aggregate().costPerReceipt, 0.03);
+  assert.equal(aggregate().byProvider.assistant.measuredCached, 8);
+  assert.equal(aggregate({ ...external, complete: false }).totalTokensPerReceipt, null);
+  assert.equal(
+    aggregate(external, { ...report, status: 'waiting_for_code' }).totalTokensPerReceipt,
+    null,
+  );
+  assert.equal(aggregate(external, { ...report, status: 'applying' }).totalTokensPerReceipt, null);
+  assert.equal(
+    aggregate({ ...external, calls: [{ ...assistant, usage: undefined }] }).totalTokensPerReceipt,
+    null,
+  );
+  assert.throws(() => aggregate({ ...external, runIds: ['r'] }));
+  assert.throws(() => aggregate({ ...external, batchId: 'b' }));
+  assert.throws(() =>
+    aggregate({ ...external, calls: [assistant, { ...assistant, usage: { total: 1 } }] }),
+  );
+  assert.equal(
+    usageRecord({
+      usage: {
+        input_tokens: 30,
+        cache_read_input_tokens: 20,
+        cache_creation_input_tokens: 10,
+        output_tokens: 5,
+      },
+    }).total,
+    65,
+  );
+});
